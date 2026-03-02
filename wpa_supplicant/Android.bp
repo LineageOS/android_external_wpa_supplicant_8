@@ -46,6 +46,7 @@ filegroup {
 // Start of cuttlefish section
 cc_library_headers {
     name: "wpa_supplicant_headers",
+    ota_recovery_ramdisk_available: true,
     export_include_dirs: [
         ".",
         "src",
@@ -522,6 +523,7 @@ cc_library_headers {
         "wpa_client_include/libwpa_client",
     ],
     soc_specific: true,
+    ota_recovery_ramdisk_available: true,
 }
 
 cc_library {
@@ -1684,6 +1686,7 @@ wpa_supplicant_cc_binary {
 
 cc_library_shared {
     name: "libwpa_client",
+    ota_recovery_ramdisk_available: true,
     proprietary: true,
     srcs: [
         "src/common/wpa_ctrl.c",
@@ -1698,6 +1701,13 @@ cc_library_shared {
         "wpa_supplicant_cflags_default",
         "wpa_supplicant_includes_default",
     ],
+    target: {
+        ota_recovery_ramdisk: {
+            cflags: [
+                "-DCONFIG_CTRL_IFACE_UNIX",
+            ],
+        },
+    },
 }
 
 cc_fuzz {
@@ -1892,4 +1902,39 @@ prebuilt_etc {
     name: "com.android.hardware.wpa_supplicant.rc",
     src: ":com.android.hardware.wpa_supplicant.rc-gen",
     installable: false,
+}
+
+// Dedicated binary for OTA Recovery ramdisk, stripped of AIDL, VINTF, and hardware service dependencies.
+wpa_supplicant_cc_binary {
+    name: "wpa_supplicant_ota_recovery",
+    stem: "wpa_supplicant",
+    ota_recovery_ramdisk: true,
+    relative_install_path: "hw",
+    shared_libs: [
+        "libc",
+        "libcrypto",
+        "libcutils",
+        "liblog",
+        "libnl",
+        "libssl",
+        "libbase",
+        "libutils",
+    ],
+    defaults: [
+        "wpa_supplicant_srcs_default",
+        "wpa_supplicant_cflags_default",
+        "wpa_supplicant_includes_default",
+        "wpa_supplicant_usd_defaults",
+    ],
+    soong_config_variables: {
+        board_wpa_supplicant_private_lib: {
+            static_libs: ["%s"],
+        },
+    },
+    cflags: [
+        "-UCONFIG_AIDL",
+        "-UCONFIG_CTRL_IFACE_AIDL",
+        "-DCONFIG_CTRL_IFACE_UNIX",
+        "-DCONFIG_DEBUG_FILE", // Enable -f argument to write logs directly to /tmp
+    ],
 }
