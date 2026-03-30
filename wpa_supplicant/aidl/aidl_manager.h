@@ -268,7 +268,7 @@ public:
 		const u8* peer_nmi_addr, const struct nan_peer_schedule* sched,
 		const struct nan_peer_potential_avail* pot);
 	void notifyRttContinuousRangingResultEvent(struct wpa_supplicant *wpa_s,
-		void *data);
+		const void *data);
 	void notifyRttContinuousRangingStatusChangedEvent(struct wpa_supplicant *wpa_s,
 		enum wpas_continuous_ranging_status_code status);
 	void notifyRttContinuousRangingTerminatedEvent(struct wpa_supplicant *wpa_s,

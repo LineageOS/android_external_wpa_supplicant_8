@@ -237,7 +237,7 @@ enum wpas_continuous_ranging_status_code {
 	void wpas_aidl_notify_nan_schedule_changed(
 		struct wpa_supplicant* wpa_s, const u8* peer_nmi);
 	void wpas_aidl_notify_rtt_continuous_ranging_result(
-		struct wpa_supplicant* wpa_s, void *data);
+		struct wpa_supplicant* wpa_s, const void *data);
 	void wpas_aidl_notify_rtt_continuous_ranging_status(
 		struct wpa_supplicant* wpas_s, enum wpas_continuous_ranging_status_code status);
 	void wpas_aidl_notify_rtt_continuous_ranging_terminated(
@@ -512,7 +512,7 @@ static void wpas_aidl_notify_nan_schedule_changed(
 {
 }
 static void wpas_aidl_notify_rtt_continuous_ranging_result(
-	struct wpa_supplicant* wpa_s, void *data) {}
+	struct wpa_supplicant* wpa_s, const void *data) {}
 static void wpas_aidl_notify_rtt_continuous_ranging_status(
 	struct wpa_supplicant* wpa_s, enum wpas_continuous_ranging_status_code status) {}
 static void wpas_aidl_notify_rtt_continuous_ranging_terminated(
