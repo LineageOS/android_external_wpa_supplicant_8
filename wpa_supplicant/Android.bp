@@ -1935,6 +1935,7 @@ wpa_supplicant_cc_binary {
         "-UCONFIG_AIDL",
         "-UCONFIG_CTRL_IFACE_AIDL",
         "-DCONFIG_CTRL_IFACE_UNIX",
+        "-DCONFIG_NO_ANDROID_KEYSTORE", // Clean feature toggle to disable hardware keystore bindings
         "-DCONFIG_DEBUG_FILE", // Enable -f argument to write logs directly to /tmp
     ],
 }
