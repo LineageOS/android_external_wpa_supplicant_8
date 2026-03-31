@@ -1704,6 +1704,7 @@ cc_fuzz {
     ],
     defaults: [
         "fuzzer_disable_leaks",
+        "keystore2_use_latest_aidl_ndk_shared",
         "service_fuzzer_defaults",
         "wpa_supplicant_includes_default",
         "wpa_supplicant_mainline_cflags_default",
@@ -1711,6 +1712,7 @@ cc_fuzz {
         "wpa_supplicant_usd_defaults",
     ],
     shared_libs: [
+        "android.hardware.wifi.supplicant-V5-ndk",
         "android.system.wifi.mainline_supplicant-ndk",
         "libbase",
         "libbinder_ndk",
@@ -1720,6 +1722,10 @@ cc_fuzz {
         "liblog",
         "libnl",
         "libssl",
+        "libutils",
+    ],
+    static_libs: [
+        "libwpa_aidl_mainline",
     ],
     cflags: [
         "-DSUPPLICANT_SERVICE_FUZZER",
