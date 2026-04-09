@@ -628,11 +628,13 @@ Supplicant::listInterfacesInternal()
 ndk::ScopedAStatus Supplicant::registerCallbackInternal(
 	const std::shared_ptr<ISupplicantCallback>& callback)
 {
+#ifndef SUPPLICANT_SERVICE_FUZZER
 	AidlManager* aidl_manager = AidlManager::getInstance();
 	if (!aidl_manager ||
 		aidl_manager->addSupplicantCallbackAidlObject(callback)) {
 		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
 	}
+#endif
 	return ndk::ScopedAStatus::ok();
 }
 

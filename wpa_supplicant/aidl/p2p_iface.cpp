@@ -1028,11 +1028,13 @@ P2pIface::listNetworksInternal()
 ndk::ScopedAStatus P2pIface::registerCallbackInternal(
 	const std::shared_ptr<ISupplicantP2pIfaceCallback>& callback)
 {
+#ifndef SUPPLICANT_SERVICE_FUZZER
 	AidlManager* aidl_manager = AidlManager::getInstance();
 	if (!aidl_manager ||
 		aidl_manager->addP2pIfaceCallbackAidlObject(ifname_, callback)) {
 		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
 	}
+#endif
 	return ndk::ScopedAStatus::ok();
 }
 

@@ -1167,11 +1167,13 @@ StaIface::listNetworksInternal()
 ndk::ScopedAStatus StaIface::registerCallbackInternal(
 	const std::shared_ptr<ISupplicantStaIfaceCallback> &callback)
 {
+#ifndef SUPPLICANT_SERVICE_FUZZER
 	AidlManager *aidl_manager = AidlManager::getInstance();
 	if (!aidl_manager ||
 		aidl_manager->addStaIfaceCallbackAidlObject(ifname_, callback)) {
 		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
 	}
+#endif
 	return ndk::ScopedAStatus::ok();
 }
 
