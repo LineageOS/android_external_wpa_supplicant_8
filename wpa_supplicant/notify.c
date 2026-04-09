@@ -39,6 +39,11 @@ int wpas_notify_supplicant_initialized(struct wpa_global *global)
 #endif /* CONFIG_CTRL_IFACE_DBUS_NEW */
 
 #ifdef CONFIG_AIDL
+#ifdef SUPPLICANT_SERVICE_FUZZER
+	global->aidl = wpas_aidl_init_fuzzer(global);
+	if (!global->aidl)
+		return -1;
+#else
 	// Initialize AIDL here if daemonize is disabled.
 	// Otherwise initialize it later.
 	if (!global->params.daemonize) {
@@ -46,6 +51,7 @@ int wpas_notify_supplicant_initialized(struct wpa_global *global)
 		if (!global->aidl)
 			return -1;
 	}
+#endif /* SUPPLICANT_SERVICE_FUZZER */
 #endif /* CONFIG_AIDL */
 
 	return 0;

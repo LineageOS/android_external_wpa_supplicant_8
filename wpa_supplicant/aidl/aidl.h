@@ -24,6 +24,7 @@ extern "C"
 	struct wpa_global;
 
 	struct wpas_aidl_priv *wpas_aidl_init(struct wpa_global *global);
+	struct wpas_aidl_priv *wpas_aidl_init_fuzzer(struct wpa_global *global);
 	void wpas_aidl_deinit(struct wpas_aidl_priv *priv);
 
 #ifdef CONFIG_CTRL_IFACE_AIDL

@@ -88,12 +88,39 @@ err:
 	return NULL;
 }
 
+// Initialize the AIDL layer for the mainline supplicant service fuzzer
+struct wpas_aidl_priv *wpas_aidl_init_fuzzer(struct wpa_global *global) {
+	struct wpas_aidl_priv *priv = (wpas_aidl_priv *)os_zalloc(sizeof(*priv));
+	if (!priv) return NULL;
+
+	AidlManager *aidl_manager = AidlManager::getInstance();
+	if (!aidl_manager) {
+		os_free(priv);
+		return NULL;
+	}
+	aidl_manager->initializeDeathNotifier();
+
+	wpa_printf(MSG_DEBUG, "Initializing wpas_aidl_priv for the fuzzer");
+	priv->global = global;
+	priv->aidl_manager = aidl_manager;
+	priv->aidl_fd = -1; // not used outside of this file
+	return priv;
+}
+
 void wpas_aidl_deinit(struct wpas_aidl_priv *priv)
 {
 	if (!priv)
 		return;
 
 	wpa_printf(MSG_DEBUG, "Deiniting aidl control");
+
+#ifdef SUPPLICANT_SERVICE_FUZZER
+	// Fuzzer should delete the death notifier between iterations to prevent memory leaks
+	AidlManager *aidl_manager = AidlManager::getInstance();
+	if (aidl_manager) {
+		aidl_manager->deinitializeDeathNotifier();
+	}
+#endif
 
 	AidlManager::destroyInstance();
 	eloop_unregister_read_sock(priv->aidl_fd);
