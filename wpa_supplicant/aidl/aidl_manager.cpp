@@ -611,7 +611,7 @@ int AidlManager::registerAidlService(struct wpa_global *global)
 	return 1;
 	}
 	// Initialize the death notifier.
-		death_notifier_ = AIBinder_DeathRecipient_new(onDeath);
+		initializeDeathNotifier();
 	return 0;
 	}
 	return 1;
@@ -637,11 +637,21 @@ int AidlManager::registerAidlService(struct wpa_global *global)
 	}
 
 	// Initialize the death notifier.
-	death_notifier_ = AIBinder_DeathRecipient_new(onDeath);
+	initializeDeathNotifier();
 	return 0;
 }
 
 #endif
+
+void AidlManager::initializeDeathNotifier() {
+	death_notifier_ = AIBinder_DeathRecipient_new(onDeath);
+}
+
+void AidlManager::deinitializeDeathNotifier() {
+	if (death_notifier_) {
+		AIBinder_DeathRecipient_delete(death_notifier_);
+	}
+}
 
 /**
  * Register an interface to aidl manager.
