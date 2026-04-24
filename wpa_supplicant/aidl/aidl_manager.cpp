@@ -47,6 +47,7 @@ constexpr size_t kNiraNonceLenBytes = 8;
 constexpr size_t kNiraTagLenBytes = 8;
 constexpr size_t kNikLenBytes = 16;
 constexpr size_t kNpkLenBytes = 32;
+constexpr size_t kPmkidLenBytes = 16;
 const std::vector<uint8_t> kZeroBssid = {0, 0, 0, 0, 0, 0};
 int32_t aidl_service_version = 0;
 int32_t aidl_client_version = 0;
@@ -2399,6 +2400,9 @@ void AidlManager::notifyPmkCacheAdded(
 		std::istreambuf_iterator<char>(ss), {});
 	aidl_pmksa_data.serializedEntry = serializedEntry;
 	aidl_pmksa_data.expirationTimeInSec = pmksa_entry->expiration;
+	if (areAidlServiceAndClientAtLeastVersion(4)) {
+		aidl_pmksa_data.pmkid = byteArrToVec(pmksa_entry->pmkid, kPmkidLenBytes);
+	}
 
 	const std::function<
 		ndk::ScopedAStatus(std::shared_ptr<ISupplicantStaIfaceCallback>)>
