@@ -1037,11 +1037,10 @@ static std::string vectorToHexString(const std::vector<uint8_t>& input) {
 		}
 		if (msg.securityConfig.securityType == NanPairingSecurityType::PASSPHRASE &&
 			msg.securityConfig.passphrase.size() > 0) {
-			cnt += snprintf(
-				cmd + cnt, kNanIfaceConfBufSize - cnt,
-				" password=%s",
-				std::string(msg.securityConfig.passphrase.begin(),
-				msg.securityConfig.passphrase.end()).c_str());
+			char pwd_hex[2 * MAX_PASSPHRASE_LEN + 1];
+			wpa_snprintf_hex(pwd_hex, sizeof(pwd_hex), msg.securityConfig.passphrase.data(),
+				msg.securityConfig.passphrase.size());
+			cnt += snprintf( cmd + cnt, kNanIfaceConfBufSize - cnt, " pwd_hex=%s", pwd_hex);
 			if (cnt < 0 || cnt >= sizeof(cmd)) {
 				aidl_manager->notifyNanInitiatePairingResponse(
 					ifname, cmdId, nan_status, msg.peerId);
@@ -1153,11 +1152,10 @@ static std::string vectorToHexString(const std::vector<uint8_t>& input) {
 			return;
 		}
 		if (msg.securityConfig.securityType == NanPairingSecurityType::PASSPHRASE)  {
-			cnt += snprintf(
-				cmd + cnt, kNanIfaceConfBufSize - cnt,
-				" password=%s",
-				std::string(msg.securityConfig.passphrase.begin(),
-				msg.securityConfig.passphrase.end()).c_str());
+			char pwd_hex[2 * MAX_PASSPHRASE_LEN + 1];
+			wpa_snprintf_hex(pwd_hex, sizeof(pwd_hex), msg.securityConfig.passphrase.data(),
+				msg.securityConfig.passphrase.size());
+			cnt += snprintf( cmd + cnt, kNanIfaceConfBufSize - cnt, " pwd_hex=%s", pwd_hex);
 			if (cnt < 0 || cnt >= sizeof(cmd)) {
 				aidl_manager->notifyNanInitiatePairingResponse(
 					ifname, cmdId, nan_status, msg.pairingInstanceId);
@@ -1233,9 +1231,10 @@ static int appendSecurityConfigToCmd(
 			security_config.cipherType)
 	);
 	if (security_config.securityType == NanDataPathSecurityType::PASSPHRASE) {
-		cnt += snprintf(cmd + cnt, cmd_size - cnt,
-			" password=%s", std::string(security_config.passphrase.begin(),
-			security_config.passphrase.end()).c_str());
+		char pwd_hex[2 * MAX_PASSPHRASE_LEN + 1];
+		wpa_snprintf_hex(pwd_hex, sizeof(pwd_hex), security_config.passphrase.data(),
+				 security_config.passphrase.size());
+		cnt += snprintf(cmd + cnt, cmd_size - cnt, " pwd_hex=%s", pwd_hex);
 	} else if (security_config.securityType == NanDataPathSecurityType::PMK) {
 		std::string pmk_str = bytesToHexString(security_config.pmk.data(), security_config.pmk.size());
 		cnt += snprintf(cmd + cnt, cmd_size - cnt,
