@@ -1871,6 +1871,10 @@ ndk::ScopedAStatus P2pIface::addGroupWithConfigInternal(
 		p2p2 = true;
 	}
 
+	if (!wpa_s->conf->p2p_6ghz_disable && p2p2) {
+		set_p2p_allow_6ghz(wpa_s->global->p2p, true);
+	}
+
 	wpa_printf(MSG_DEBUG,
 		    "P2P: Add group with config Role: %s network name: %s freq: %d p2p_mode: %d",
 		    joinExistingGroup ? "CLIENT" : "GO",
