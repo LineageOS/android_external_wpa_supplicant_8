@@ -1935,8 +1935,17 @@ void wpas_notify_nan_ndp_disconnected(struct wpa_supplicant *wpa_s,
 		       MAC2STR(peer_nmi), ndp_id,
 		       MAC2STR(local_ndi), MAC2STR(peer_ndi), reason,
 		       locally_generated, failure);
-	// TODO: need more arguments to decide using either
-	// wpas_aidl_notify_nan_ndp_confirmed or wpas_aidl_notify_nan_ndp_terminated
+
+	if (!locally_generated) {
+		if (failure) {
+			/* Remote peer reject NDP request */
+			wpas_aidl_notify_nan_ndp_confirmed(wpa_s, ndp_id,
+				peer_ndi, false, reason, nullptr, 0);
+		} else {
+			/* Remote peer terminate existing NDP request */
+			wpas_aidl_notify_nan_ndp_terminated(wpa_s, ndp_id);
+		}
+	}
 }
 
 
