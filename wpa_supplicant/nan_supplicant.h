@@ -219,14 +219,14 @@ int wpas_nan_usd_unpause_publish(struct wpa_supplicant *wpa_s, int publish_id,
 	return -1;
 }
 
-int wpas_nan_usd_publish_stop_listen(struct wpa_supplicant *wpa_s,
-				     int publish_id)
+static inline int wpas_nan_usd_publish_stop_listen(struct wpa_supplicant *wpa_s,
+						   int publish_id)
 {
 	return -1;
 }
 
-int wpas_nan_usd_subscribe_stop_listen(struct wpa_supplicant *wpa_s,
-				       int subscribe_id)
+static inline int wpas_nan_usd_subscribe_stop_listen(struct wpa_supplicant *wpa_s,
+						     int subscribe_id)
 {
 	return -1;
 }
