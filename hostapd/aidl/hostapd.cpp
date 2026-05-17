@@ -1224,7 +1224,13 @@ std::vector<uint8_t>  generateRandomOweSsid()
 	u8 random[8] = {0};
 	os_get_random(random, 8);
 
-	std::string ssid = StringPrintf("Owe-%s", random);
+	std::stringstream ss;
+	ss << "Owe-";
+	ss << std::hex << std::setfill('0');
+	for (int i = 0; i < 8; i++) {
+		ss << std::setw(2) << static_cast<unsigned int>(random[i]);
+	}
+	std::string ssid = ss.str();
 	wpa_printf(MSG_INFO, "Generated OWE SSID: %s", ssid.c_str());
 	std::vector<uint8_t> vssid(ssid.begin(), ssid.end());
 
