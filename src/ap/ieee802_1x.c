@@ -1136,9 +1136,6 @@ void ieee802_1x_receive(struct hostapd_data *hapd, const u8 *sa, const u8 *buf,
 		   (unsigned long) len, MAC2STR(sa), encrypted);
 	sta = ap_get_sta(hapd, sa);
 	if (!sta || (!(sta->flags & (WLAN_STA_ASSOC | WLAN_STA_PREAUTH)) &&
-#ifdef CONFIG_IEEE8021X_AUTH
-		     !sta->epp_sta &&
-#endif /* CONFIG_IEEE8021X_AUTH */
 		     !(hapd->iface->drv_flags & WPA_DRIVER_FLAGS_WIRED))) {
 		wpa_printf(MSG_DEBUG,
 			   "IEEE 802.1X data frame from not associated/Pre-authenticating STA");
@@ -1375,19 +1372,6 @@ void ieee802_1x_new_station(struct hostapd_data *hapd, struct sta_info *sta)
 		ieee802_1x_free_station(hapd, sta);
 		return;
 	}
-
-#ifdef CONFIG_IEEE8021X_AUTH
-	if (sta->auth_alg == WLAN_AUTH_802_1X) {
-		wpa_printf(MSG_DEBUG,
-			   "IEEE 802.1X: Ignore STA - EAP in Authentication frames");
-		/*
-		 * Clear any possible EAPOL authenticator state to support
-		 * reassociation change from WPA-EAP to PSK.
-		 */
-		ieee802_1x_free_station(hapd, sta);
-		return;
-	}
-#endif /* CONFIG_IEEE8021X_AUTH */
 
 	key_mgmt = wpa_auth_sta_key_mgmt(sta->wpa_sm);
 	if (key_mgmt != -1 &&
@@ -2313,10 +2297,8 @@ static void ieee802_1x_rekey(void *eloop_ctx, void *timeout_ctx)
 static void ieee802_1x_eapol_send(void *ctx, void *sta_ctx, u8 type,
 				  const u8 *data, size_t datalen)
 {
-	struct hostapd_data *hapd = ctx;
-	struct sta_info *sta = sta_ctx;
-
 #ifdef CONFIG_WPS
+	struct sta_info *sta = sta_ctx;
 
 	if ((sta->flags & (WLAN_STA_WPS | WLAN_STA_MAYBE_WPS)) ==
 	    WLAN_STA_MAYBE_WPS) {
@@ -2339,16 +2321,7 @@ static void ieee802_1x_eapol_send(void *ctx, void *sta_ctx, u8 type,
 	}
 #endif /* CONFIG_WPS */
 
-#ifdef CONFIG_IEEE8021X_AUTH
-	if (sta->epp_sta && hapd->send_eap_req) {
-		hapd->send_eap_req(hapd, sta, type,
-				   sta->eap_auth_data.auth_transaction + 1,
-				   WLAN_STATUS_SUCCESS, NULL, data, datalen);
-		return;
-	}
-#endif /* CONFIG_IEEE8021X_AUTH */
-
-	ieee802_1x_send(hapd, sta, type, data, datalen);
+	ieee802_1x_send(ctx, sta_ctx, type, data, datalen);
 }
 
 
@@ -3137,13 +3110,3 @@ static bool ieee802_1x_finished(struct hostapd_data *hapd,
 
 	return false;
 }
-
-
-#ifdef CONFIG_IEEE8021X_AUTH
-void ieee802_1x_eapol_sm_set_port_enabled(struct eapol_state_machine *sm,
-					  bool value)
-{
-	if (sm && sm->eap_if)
-		sm->eap_if->portEnabled = value;
-}
-#endif /* CONFIG_IEEE8021X_AUTH */

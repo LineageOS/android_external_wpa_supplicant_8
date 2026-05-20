@@ -16,7 +16,6 @@ struct json_token {
 		JSON_ARRAY,
 		JSON_STRING,
 		JSON_NUMBER,
-		JSON_DOUBLE,
 		JSON_BOOLEAN,
 		JSON_NULL,
 	} type;
@@ -29,7 +28,6 @@ struct json_token {
 	char *name;
 	char *string;
 	int number;
-	double dnumber;
 	struct json_token *parent, *child, *sibling;
 };
 
@@ -43,7 +41,6 @@ struct wpabuf * json_get_member_base64(struct json_token *json,
 				       const char *name);
 void json_print_tree(struct json_token *root, char *buf, size_t buflen);
 void json_add_int(struct wpabuf *json, const char *name, int val);
-void json_add_double(struct wpabuf *json, const char *name, double val);
 void json_add_string(struct wpabuf *json, const char *name, const char *val);
 int json_add_string_escape(struct wpabuf *json, const char *name,
 			   const void *val, size_t len);
