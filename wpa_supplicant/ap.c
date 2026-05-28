@@ -245,7 +245,8 @@ static void wpas_conf_ap_he_6ghz(struct wpa_supplicant *wpa_s,
 		conf->ieee80211ax = 1;
 
 	if (is_chanwidth_40_80 && ssid->p2p_group &&
-	    get_max_oper_chwidth_6ghz(ssid->max_oper_chwidth) >= 40) {
+	    (ssid->max_oper_chwidth == CONF_OPER_CHWIDTH_USE_HT ||
+	     get_max_oper_chwidth_6ghz(ssid->max_oper_chwidth) >= 40)) {
 		conf->secondary_channel =
 			wpas_p2p_get_sec_channel_offset_40mhz(
 				wpa_s, mode, conf->channel);
@@ -257,7 +258,8 @@ static void wpas_conf_ap_he_6ghz(struct wpa_supplicant *wpa_s,
 	}
 
 	if ((is_chanwidth_40_80 || is_chanwidth_160) && ssid->p2p_group &&
-	    get_max_oper_chwidth_6ghz(ssid->max_oper_chwidth) >= 80)
+	    (ssid->max_oper_chwidth == CONF_OPER_CHWIDTH_USE_HT ||
+	     get_max_oper_chwidth_6ghz(ssid->max_oper_chwidth) >= 80))
 		wpas_conf_ap_vht(wpa_s, ssid, conf, mode);
 }
 

@@ -4566,8 +4566,8 @@ static enum chan_allowed wpas_p2p_verify_channel(struct wpa_supplicant *wpa_s,
 	int flag = 0;
 	enum chan_allowed res, res2;
 
-	if (is_6ghz_op_class(op_class) && !is_6ghz_psc_frequency(
-			p2p_channel_to_freq(op_class, channel)))
+	if (is_6ghz_op_class(op_class) && bw == BW20 &&
+	    !is_6ghz_psc_frequency(p2p_channel_to_freq(op_class, channel)))
 		return NOT_ALLOWED;
 
 	res2 = res = has_channel(wpa_s->global, mode, op_class, channel, &flag);
@@ -8150,13 +8150,15 @@ int wpas_p2p_group_add(struct wpa_supplicant *wpa_s, int persistent_group,
 
 	if (wpa_s->global->p2p_disabled || wpa_s->global->p2p == NULL)
 		return -1;
+
+	wpa_s->p2p2 = p2p2;
+	wpa_s->p2p_mode = p2p_mode;
+
 	if (wpas_p2p_check_6ghz(wpa_s, NULL, allow_6ghz, freq))
 		return -1;
 
 	os_free(wpa_s->global->add_psk);
 	wpa_s->global->add_psk = NULL;
-	wpa_s->p2p2 = p2p2;
-	wpa_s->p2p_mode = p2p_mode;
 
 	/* Make sure we are not running find during connection establishment */
 	wpa_printf(MSG_DEBUG, "P2P: Stop any on-going P2P FIND");
