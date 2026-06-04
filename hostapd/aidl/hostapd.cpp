@@ -1248,7 +1248,7 @@ std::vector<uint8_t>  generateRandomOweSsid()
 	int channelParamsListSize = iface_params.channelParams.size();
 	// Get available interfaces in bridge
 	std::vector<std::string> managed_instances;
-	std::string br_name = StringPrintf("%s", iface_params.name.c_str());
+	std::string br_name = iface_params.name;
 	if (iface_params.usesMlo) {
 		// MLO AP is using link id as instance.
 		for (std::size_t i = 0; i < iface_params.instanceIdentities->size(); i++) {
