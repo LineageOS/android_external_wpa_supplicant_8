@@ -1,6 +1,7 @@
 /*
  * hostapd / Callback functions for driver wrappers
  * Copyright (c) 2002-2013, Jouni Malinen <j@w1.fi>
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  *
  * This software may be distributed under the terms of the BSD license.
  * See README for more details.
@@ -44,6 +45,7 @@
 #include "fils_hlp.h"
 #include "neighbor_db.h"
 #include "nan_usd_ap.h"
+#include "interference.h"
 
 
 #ifdef CONFIG_FILS
@@ -330,6 +332,15 @@ int hostapd_notif_assoc(struct hostapd_data *hapd, const u8 *addr,
 	struct hostapd_iface *iface = hapd->iface;
 #endif /* CONFIG_OWE */
 	bool updated = false;
+	bool driver_acl;
+
+#ifdef CONFIG_P2P
+	if (hapd->p2p_group && (!hapd->started || hapd->disabled)) {
+		wpa_printf(MSG_DEBUG,
+			   "hostapd_notif_assoc: Ignore assoc event - P2P GO not started or disabled");
+		return 0;
+	}
+#endif /* CONFIG_P2P */
 
 	if (addr == NULL) {
 		/*
@@ -396,6 +407,11 @@ int hostapd_notif_assoc(struct hostapd_data *hapd, const u8 *addr,
 		 * will not remove the STA immediately.
 		 */
 		sta->timeout_next = STA_NULLFUNC;
+	} else if (!hostapd_acceptable_sta_addr(hapd, addr, addr, false)) {
+		wpa_printf(MSG_INFO, "STA " MACSTR " not allowed to connect",
+			   MAC2STR(addr));
+		hostapd_drv_sta_disassoc(hapd, addr, WLAN_REASON_UNSPECIFIED);
+			return -1;
 	} else {
 		sta = ap_sta_add(hapd, addr);
 		if (sta == NULL) {
@@ -460,13 +476,57 @@ int hostapd_notif_assoc(struct hostapd_data *hapd, const u8 *addr,
 	 * ACL if the driver supports ACL offload to avoid potentially
 	 * conflicting ACL rules.
 	 */
-	if (hapd->iface->drv_max_acl_mac_addrs == 0 &&
+	driver_acl = hapd->iface->drv_max_acl_mac_addrs > 0;
+#ifdef CONFIG_IEEE80211BE
+	if (hapd->conf->mld_ap)
+		driver_acl = false;
+#endif /* CONFIG_IEEE80211BE */
+	if (!driver_acl &&
 	    hostapd_check_acl(hapd, addr, NULL) != HOSTAPD_ACL_ACCEPT) {
 		wpa_printf(MSG_INFO, "STA " MACSTR " not allowed to connect",
 			   MAC2STR(addr));
 		reason = WLAN_REASON_UNSPECIFIED;
 		goto fail;
 	}
+#ifdef CONFIG_IEEE80211BE
+	/*
+	 * The idea is that ACL is per link. For MLO associations, check
+	 * whether peer MLD MAC address is acceptable in all requested links.
+	 * For each peer link address, check the corresponding association
+	 * local link's ACL configuration whether it is acceptable.
+	 */
+	if (!driver_acl && hapd->conf->mld_ap && link_addr) {
+		int link_id;
+		struct mld_link_info *info;
+		struct hostapd_data *bss;
+
+		for (link_id = 0; link_id < MAX_NUM_MLD_LINKS; link_id++) {
+			info = &sta->mld_info.links[link_id];
+			if (!info->valid)
+				continue;
+
+			bss = hostapd_mld_get_link_bss(hapd, link_id);
+			if (bss && bss != hapd &&
+			    hostapd_check_acl(bss, addr, NULL) !=
+			    HOSTAPD_ACL_ACCEPT) {
+				wpa_printf(MSG_INFO, "STA " MACSTR
+					   " not allowed to connect",
+					   MAC2STR(addr));
+				reason = WLAN_REASON_UNSPECIFIED;
+				goto fail;
+			}
+			if (bss &&
+			    hostapd_check_acl(bss, info->peer_addr, NULL) !=
+			    HOSTAPD_ACL_ACCEPT) {
+				wpa_printf(MSG_INFO, "link addr " MACSTR
+					   " not allowed to connect",
+					   MAC2STR(info->peer_addr));
+				reason = WLAN_REASON_UNSPECIFIED;
+				goto fail;
+			}
+		}
+	}
+#endif /* CONFIG_IEEE80211BE */
 
 #ifdef CONFIG_P2P
 	if (elems.p2p) {
@@ -537,7 +597,7 @@ int hostapd_notif_assoc(struct hostapd_data *hapd, const u8 *addr,
 
 			wpa_printf(MSG_DEBUG, "No WPA/RSN IE from STA");
 			reason = WLAN_REASON_INVALID_IE;
-			status = WLAN_STATUS_INVALID_IE;
+			status = WLAN_STATUS_INVALID_ELEMENT;
 			goto fail;
 		}
 #ifdef CONFIG_WPS
@@ -589,7 +649,7 @@ int hostapd_notif_assoc(struct hostapd_data *hapd, const u8 *addr,
 					  elems.owe_dh, elems.owe_dh_len, NULL,
 					  ap_sta_is_mld(hapd, sta));
 		reason = WLAN_REASON_INVALID_IE;
-		status = WLAN_STATUS_INVALID_IE;
+		status = WLAN_STATUS_INVALID_ELEMENT;
 		switch (res) {
 		case WPA_IE_OK:
 			reason = WLAN_REASON_UNSPECIFIED;
@@ -597,23 +657,23 @@ int hostapd_notif_assoc(struct hostapd_data *hapd, const u8 *addr,
 			break;
 		case WPA_INVALID_IE:
 			reason = WLAN_REASON_INVALID_IE;
-			status = WLAN_STATUS_INVALID_IE;
+			status = WLAN_STATUS_INVALID_ELEMENT;
 			break;
 		case WPA_INVALID_GROUP:
 			reason = WLAN_REASON_GROUP_CIPHER_NOT_VALID;
-			status = WLAN_STATUS_GROUP_CIPHER_NOT_VALID;
+			status = WLAN_STATUS_INVALID_GROUP_CIPHER;
 			break;
 		case WPA_INVALID_PAIRWISE:
 			reason = WLAN_REASON_PAIRWISE_CIPHER_NOT_VALID;
-			status = WLAN_STATUS_PAIRWISE_CIPHER_NOT_VALID;
+			status = WLAN_STATUS_INVALID_PAIRWISE_CIPHER;
 			break;
 		case WPA_INVALID_AKMP:
 			reason = WLAN_REASON_AKMP_NOT_VALID;
-			status = WLAN_STATUS_AKMP_NOT_VALID;
+			status = WLAN_STATUS_INVALID_AKMP;
 			break;
 		case WPA_NOT_ENABLED:
 			reason = WLAN_REASON_INVALID_IE;
-			status = WLAN_STATUS_INVALID_IE;
+			status = WLAN_STATUS_INVALID_ELEMENT;
 			break;
 		case WPA_ALLOC_FAIL:
 			reason = WLAN_REASON_UNSPECIFIED;
@@ -621,19 +681,19 @@ int hostapd_notif_assoc(struct hostapd_data *hapd, const u8 *addr,
 			break;
 		case WPA_MGMT_FRAME_PROTECTION_VIOLATION:
 			reason = WLAN_REASON_INVALID_IE;
-			status = WLAN_STATUS_INVALID_IE;
+			status = WLAN_STATUS_INVALID_ELEMENT;
 			break;
 		case WPA_INVALID_MGMT_GROUP_CIPHER:
 			reason = WLAN_REASON_CIPHER_SUITE_REJECTED;
-			status = WLAN_STATUS_CIPHER_REJECTED_PER_POLICY;
+			status = WLAN_STATUS_CIPHER_OUT_OF_POLICY;
 			break;
 		case WPA_INVALID_MDIE:
 			reason = WLAN_REASON_INVALID_MDE;
-			status = WLAN_STATUS_INVALID_MDIE;
+			status = WLAN_STATUS_INVALID_MDE;
 			break;
 		case WPA_INVALID_PROTO:
 			reason = WLAN_REASON_INVALID_IE;
-			status = WLAN_STATUS_INVALID_IE;
+			status = WLAN_STATUS_INVALID_ELEMENT;
 			break;
 		case WPA_INVALID_PMKID:
 			reason = WLAN_REASON_INVALID_PMKID;
@@ -669,9 +729,9 @@ int hostapd_notif_assoc(struct hostapd_data *hapd, const u8 *addr,
 			if (status != WLAN_STATUS_SUCCESS) {
 				if (status == WLAN_STATUS_INVALID_PMKID)
 					reason = WLAN_REASON_INVALID_IE;
-				if (status == WLAN_STATUS_INVALID_MDIE)
+				if (status == WLAN_STATUS_INVALID_MDE)
 					reason = WLAN_REASON_INVALID_IE;
-				if (status == WLAN_STATUS_INVALID_FTIE)
+				if (status == WLAN_STATUS_INVALID_FTE)
 					reason = WLAN_REASON_INVALID_IE;
 				goto fail;
 			}
@@ -710,7 +770,7 @@ int hostapd_notif_assoc(struct hostapd_data *hapd, const u8 *addr,
 #ifdef CONFIG_WPS_STRICT
 		if (wps && wps_validate_assoc_req(wps) < 0) {
 			reason = WLAN_REASON_INVALID_IE;
-			status = WLAN_STATUS_INVALID_IE;
+			status = WLAN_STATUS_INVALID_ELEMENT;
 			wpabuf_free(wps);
 			goto fail;
 		}
@@ -744,7 +804,7 @@ skip_wpa_check:
 #ifdef CONFIG_IEEE80211R_AP
 	p = wpa_sm_write_assoc_resp_ies(sta->wpa_sm, buf, sizeof(buf),
 					sta->auth_alg, req_ies, req_ies_len,
-					!elems.rsnxe);
+					!elems.rsnxe, reassoc, sta->vlan_id);
 	if (!p) {
 		wpa_printf(MSG_DEBUG, "FT: Failed to write AssocResp IEs");
 		return WLAN_STATUS_UNSPECIFIED_FAILURE;
@@ -917,7 +977,7 @@ skip_wpa_check:
 #ifdef CONFIG_IEEE80211BE
 	if (hostapd_process_assoc_ml_info(hapd, sta, req_ies, req_ies_len,
 					  !!reassoc, WLAN_STATUS_SUCCESS,
-					  true)) {
+					  true, NULL)) {
 		status = WLAN_STATUS_UNSPECIFIED_FAILURE;
 		reason = WLAN_REASON_UNSPECIFIED;
 		goto fail;
@@ -944,8 +1004,46 @@ skip_wpa_check:
 
 #ifdef CONFIG_P2P
 	if (req_ies) {
-		p2p_group_notif_assoc(hapd->p2p_group, sta->addr,
-				      req_ies, req_ies_len);
+		if (elems.ht_capabilities) {
+			if (!sta->ht_capabilities) {
+				sta->ht_capabilities = os_zalloc(sizeof(struct ieee80211_ht_capabilities));
+				if (!sta->ht_capabilities) {
+					wpa_printf(MSG_ERROR, "Failed to allocate memory for HT capabilities");
+					return 0;
+				}
+			}
+			os_memcpy(sta->ht_capabilities,
+				(const struct ieee80211_ht_capabilities *) elems.ht_capabilities,
+				sizeof(struct ieee80211_ht_capabilities));
+		}
+
+		if (elems.vht_capabilities) {
+			if (!sta->vht_capabilities) {
+				sta->vht_capabilities = os_zalloc(sizeof(struct ieee80211_vht_capabilities));
+				if (!sta->vht_capabilities) {
+					wpa_printf(MSG_ERROR, "Failed to allocate memory for VHT capabilities");
+					return 0;
+				}
+			}
+			os_memcpy(sta->vht_capabilities,
+				(const struct ieee80211_vht_capabilities *) elems.vht_capabilities,
+				sizeof(struct ieee80211_vht_capabilities));
+		}
+
+		if (elems.he_capabilities) {
+			if (!sta->he_capab) {
+				sta->he_capab = os_zalloc(sizeof(struct ieee80211_he_capabilities));
+				if (!sta->he_capab) {
+					wpa_printf(MSG_ERROR, "Failed to allocate memory for HE capabilities");
+					return 0;
+				}
+			}
+			os_memcpy(sta->he_capab,
+				(const struct ieee80211_he_capabilities *) elems.he_capabilities,
+				sizeof(struct ieee80211_he_capabilities));
+		}
+		p2p_group_notif_assoc(hapd->p2p_group, sta,
+				req_ies, req_ies_len);
 	}
 #endif /* CONFIG_P2P */
 
@@ -979,33 +1077,27 @@ static void hostapd_remove_sta(struct hostapd_data *hapd, struct sta_info *sta)
 
 
 #ifdef CONFIG_IEEE80211BE
-static void hostapd_notif_disassoc_mld(struct hostapd_data *assoc_hapd,
-				       struct sta_info *sta,
-				       const u8 *addr)
+void hostapd_notif_disassoc_mld(struct hostapd_data *assoc_hapd,
+				struct sta_info *sta, const u8 *addr)
 {
-	unsigned int link_id, i;
+	unsigned int i;
 	struct hostapd_data *tmp_hapd;
 	struct hapd_interfaces *interfaces = assoc_hapd->iface->interfaces;
 
 	/* Remove STA entry in non-assoc links */
-	for (link_id = 0; link_id < MAX_NUM_MLD_LINKS; link_id++) {
-		if (!sta->mld_info.links[link_id].valid)
+	for (i = 0; i < interfaces->count; i++) {
+		struct sta_info *tmp_sta;
+
+		tmp_hapd = interfaces->iface[i]->bss[0];
+
+		if (!tmp_hapd->conf->mld_ap ||
+		    assoc_hapd == tmp_hapd ||
+		    !hostapd_is_ml_partner(assoc_hapd, tmp_hapd))
 			continue;
 
-		for (i = 0; i < interfaces->count; i++) {
-			struct sta_info *tmp_sta;
-
-			tmp_hapd = interfaces->iface[i]->bss[0];
-
-			if (!tmp_hapd->conf->mld_ap ||
-			    assoc_hapd == tmp_hapd ||
-			    assoc_hapd->conf->mld_id != tmp_hapd->conf->mld_id)
-				continue;
-
-			tmp_sta = ap_get_sta(tmp_hapd, addr);
-			if (tmp_sta)
-				ap_free_sta(tmp_hapd, tmp_sta);
-		}
+		tmp_sta = ap_get_sta(tmp_hapd, addr);
+		if (tmp_sta)
+			ap_free_sta(tmp_hapd, tmp_sta);
 	}
 
 	/* Remove STA in assoc link */
@@ -1036,7 +1128,7 @@ void hostapd_notif_disassoc(struct hostapd_data *hapd, const u8 *addr)
 
 	sta = ap_get_sta(hapd, addr);
 #ifdef CONFIG_IEEE80211BE
-	if (hostapd_is_mld_ap(hapd)) {
+	if (hostapd_is_multiple_link_mld(hapd)) {
 		struct hostapd_data *assoc_hapd;
 		unsigned int i;
 
@@ -1050,7 +1142,7 @@ void hostapd_notif_disassoc(struct hostapd_data *hapd, const u8 *addr)
 				struct hostapd_bss_config *hconf = h_hapd->conf;
 
 				if (!hconf->mld_ap ||
-				    hconf->mld_id != hapd->conf->mld_id)
+				    !hostapd_is_ml_partner(hapd, h_hapd))
 					continue;
 
 				sta = ap_get_sta(h_hapd, addr);
@@ -1657,8 +1749,6 @@ static void hostapd_notif_auth(struct hostapd_data *hapd,
 {
 	struct sta_info *sta;
 	u16 status = WLAN_STATUS_SUCCESS;
-	u8 resp_ies[2 + WLAN_AUTH_CHALLENGE_LEN];
-	size_t resp_ies_len = 0;
 
 	sta = ap_get_sta(hapd, rx_auth->peer);
 	if (!sta) {
@@ -1703,7 +1793,7 @@ static void hostapd_notif_auth(struct hostapd_data *hapd,
 
 fail:
 	hostapd_sta_auth(hapd, rx_auth->peer, rx_auth->auth_transaction + 1,
-			 status, resp_ies, resp_ies_len);
+			 status, NULL, 0);
 }
 
 
@@ -1784,7 +1874,7 @@ static void hostapd_action_rx(struct hostapd_data *hapd,
 	    WLAN_PA_VENDOR_SPECIFIC &&
 	    WPA_GET_BE24(mgmt->u.action.u.vs_public_action.oui) ==
 	    OUI_WFA &&
-	    mgmt->u.action.u.vs_public_action.variable[0] == NAN_OUI_TYPE) {
+	    mgmt->u.action.u.vs_public_action.variable[0] == NAN_SDF_OUI_TYPE) {
 		const u8 *pos, *end;
 
 		pos = mgmt->u.action.u.vs_public_action.variable;
@@ -2198,6 +2288,8 @@ void hostapd_event_get_survey(struct hostapd_iface *iface,
 			continue;
 		if (chan->flag & HOSTAPD_CHAN_DISABLED)
 			continue;
+		if (!(chan->flag & HOSTAPD_CHAN_SURVEY_LIST_INITIALIZED))
+			continue;
 
 		dl_list_del(&survey->list);
 		dl_list_add_tail(&chan->survey_list, &survey->list);
@@ -2224,6 +2316,9 @@ static void hostapd_event_iface_unavailable(struct hostapd_data *hapd)
 						&hapd->cs_freq_params);
 	}
 
+	/* Clear beacon_set_done so that the RNR and other beacon parameters
+	 * are properly updated. */
+	hapd->beacon_set_done = 0;
 	// inform framework that interface is unavailable
 	hostapd_disable_iface(hapd->iface);
 }
@@ -2283,9 +2378,24 @@ static void hostapd_event_dfs_cac_started(struct hostapd_data *hapd,
 					  struct dfs_event *radar)
 {
 	wpa_printf(MSG_DEBUG, "DFS offload CAC started on %d MHz", radar->freq);
-	hostapd_dfs_start_cac(hapd->iface, radar->freq, radar->ht_enabled,
+	hostapd_dfs_start_cac(hapd, radar->freq, radar->ht_enabled,
 			      radar->chan_offset, radar->chan_width,
 			      radar->cf1, radar->cf2);
+}
+
+
+static void hostapd_event_incumbt_sig_intf_detected(
+	struct hostapd_data *hapd, struct incumbt_sig_intf_event *intf_info)
+{
+	wpa_printf(MSG_DEBUG, "Interference due to incumbent signal detected on %d MHz with intf bitmap 0x%x on link_id %d",
+		   intf_info->freq, intf_info->chan_bw_interference_bitmap,
+		   intf_info->link_id);
+	if (hostapd_incumbt_sig_intf_detected(
+		    hapd->iface, intf_info->freq, intf_info->chan_width,
+		    intf_info->cf1, intf_info->cf2,
+		    intf_info->chan_bw_interference_bitmap))
+		wpa_printf(MSG_INFO,
+			   "Failed to handle incumbent signal interference");
 }
 
 #endif /* NEED_AP_MLME */
@@ -2332,7 +2442,7 @@ static int hostapd_notif_update_dh_ie(struct hostapd_data *hapd,
 	}
 	if (!(hapd->conf->wpa_key_mgmt & WPA_KEY_MGMT_OWE)) {
 		wpa_printf(MSG_DEBUG, "OWE: No OWE AKM configured");
-		status = WLAN_STATUS_AKMP_NOT_VALID;
+		status = WLAN_STATUS_INVALID_AKMP;
 		goto err;
 	}
 	if (ieee802_11_parse_elems(ie, ie_len, &elems, 1) == ParseFailed) {
@@ -2614,6 +2724,7 @@ void wpa_supplicant_event(void *ctx, enum wpa_event_type event,
 		hostapd_client_poll_ok(hapd, data->client_poll.addr);
 		break;
 	case EVENT_RX_FROM_UNKNOWN:
+		hapd = switch_link_hapd(hapd, data->rx_from_unknown.link_id);
 		hostapd_rx_from_unknown_sta(hapd, data->rx_from_unknown.bssid,
 					    data->rx_from_unknown.addr,
 					    data->rx_from_unknown.wds);
@@ -2756,6 +2867,9 @@ void wpa_supplicant_event(void *ctx, enum wpa_event_type event,
 #ifdef NEED_AP_MLME
 	case EVENT_INTERFACE_UNAVAILABLE:
 		hostapd_event_iface_unavailable(hapd);
+		/* Update beacon information in all other interfaces to cover
+		 * removal/disabling of this BSS. */
+		hostapd_refresh_all_iface_beacons(hapd->iface);
 		break;
 	case EVENT_DFS_RADAR_DETECTED:
 		if (!data)
@@ -2800,6 +2914,14 @@ void wpa_supplicant_event(void *ctx, enum wpa_event_type event,
 			break;
 		hapd = switch_link_hapd(hapd, data->dfs_event.link_id);
 		hostapd_event_dfs_cac_started(hapd, &data->dfs_event);
+		break;
+	case EVENT_INCUMBT_SIG_INTF_DETECTED:
+		if (!data)
+			break;
+		hapd = switch_link_hapd(hapd,
+					data->incumbt_sig_intf_event.link_id);
+		hostapd_event_incumbt_sig_intf_detected(
+			hapd, &data->incumbt_sig_intf_event);
 		break;
 #endif /* NEED_AP_MLME */
 	case EVENT_INTERFACE_ENABLED:

@@ -706,6 +706,25 @@ struct p2p_data {
 
 	bool usd_service;
 	u8 p2p_service_hash[P2PS_HASH_LEN];
+
+	/**
+	 * dfs_ap_connected - Whether STA is connected to a DFS AP
+	 */
+	bool dfs_ap_connected;
+
+	/**
+	 * sta_connected_freq - STA connection frequency
+	 *
+	 * Valid only when dfs_ap_connected is true.
+	 */
+	int sta_connected_freq;
+
+	/**
+	 * sta_connected_chan_width - STA connection channel width
+	 *
+	 * Valid only when dfs_ap_connected is true.
+	 */
+	enum chan_width sta_connected_chan_width;
 };
 
 /**
@@ -897,6 +916,14 @@ struct p2p_noa_desc {
 };
 
 /* p2p_group.c */
+struct p2p_member_connection_info {
+	unsigned int connection_ht:1;
+	unsigned int connection_vht:1;
+	unsigned int connection_he:1;
+	unsigned int connection_eht:1;
+	unsigned int connection_channel_bandwidth:5;
+};
+
 const u8 * p2p_group_get_interface_addr(struct p2p_group *group);
 u8 p2p_group_presence_req(struct p2p_group *group,
 			  const u8 *client_interface_addr,
@@ -910,7 +937,8 @@ void p2p_buf_add_group_info(struct p2p_group *group, struct wpabuf *buf,
 			    int max_clients);
 void p2p_group_buf_add_id(struct p2p_group *group, struct wpabuf *buf);
 int p2p_group_get_freq(struct p2p_group *group);
-
+int p2p_group_get_member_connection_info(struct p2p_group *group, const u8 *member_addr,
+				struct p2p_member_connection_info *out_info);
 
 void p2p_buf_add_action_hdr(struct wpabuf *buf, u8 subtype, u8 dialog_token);
 void p2p_buf_add_public_action_hdr(struct wpabuf *buf, u8 subtype,
@@ -1099,6 +1127,10 @@ void p2p_pasn_initialize(struct p2p_data *p2p, struct p2p_device *dev,
 			 const u8 *addr, int freq, bool verify,
 			 bool derive_kek);
 void p2p_buf_add_usd_service_hash(struct wpabuf *buf, struct p2p_data *p2p);
+void p2p_dfs_channel_filter(struct p2p_data *p2p,
+			    const struct p2p_channels *p2p_chan,
+			    struct p2p_channels *res, bool go);
+bool is_dfs_freq_allowed(struct p2p_data *p2p, bool go, int freq);
 
 void p2p_dbg(struct p2p_data *p2p, const char *fmt, ...)
 PRINTF_FORMAT(2, 3);

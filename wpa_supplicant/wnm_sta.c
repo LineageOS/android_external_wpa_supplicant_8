@@ -304,6 +304,7 @@ static void wnm_sleep_mode_exit_success(struct wpa_supplicant *wpa_s,
 
 
 static void ieee802_11_rx_wnmsleep_resp(struct wpa_supplicant *wpa_s,
+					const u8 *da, const u8 *sa,
 					const u8 *frm, int len)
 {
 	/*
@@ -325,6 +326,14 @@ static void ieee802_11_rx_wnmsleep_resp(struct wpa_supplicant *wpa_s,
 	if (!wpa_s->wnmsleep_used) {
 		wpa_printf(MSG_DEBUG,
 			   "WNM: Ignore WNM-Sleep Mode Response frame since WNM-Sleep Mode operation has not been requested");
+		return;
+	}
+
+	if (is_multicast_ether_addr(da)) {
+		wpa_printf(MSG_DEBUG,
+			   "WNM: Ignore group-addressed WNM-Sleep Mode Response frame (A1="
+			   MACSTR " A2=" MACSTR ")",
+			   MAC2STR(da), MAC2STR(sa));
 		return;
 	}
 
@@ -430,6 +439,8 @@ void wnm_btm_reset(struct wpa_supplicant *wpa_s)
 	os_free(wpa_s->wnm_neighbor_report_elements);
 	wpa_s->wnm_neighbor_report_elements = NULL;
 
+	wpa_s->wnm_target_bss = NULL;
+
 	wpa_s->wnm_cand_valid_until.sec = 0;
 	wpa_s->wnm_cand_valid_until.usec = 0;
 
@@ -441,6 +452,113 @@ void wnm_btm_reset(struct wpa_supplicant *wpa_s)
 	wpa_s->wnm_mbo_trans_reason_present = 0;
 	wpa_s->wnm_mbo_transition_reason = 0;
 #endif /* CONFIG_MBO */
+}
+
+
+static void wnm_parse_neighbor_report_multi_link(struct neighbor_report *rep,
+						 u8 id, u8 elen, const u8 *pos)
+{
+	const struct ieee80211_eht_ml *ml =
+		(const struct ieee80211_eht_ml *) pos;
+	bool has_link_id;
+	u8 common_info_len;
+
+	/* The Basic Multi-Link subelement has the same body as the Basic MLE.
+	 * It includes at least the 2 octet Multi-Link Control field, 1 octet
+	 * Common Info Length, and the 6 oxtet MLD MAC Address fields. */
+	if (elen < sizeof(*ml) + 1 + ETH_ALEN) {
+		wpa_printf(MSG_DEBUG, "WNM: Too short ML element");
+		return;
+	}
+
+	/* The ML control should be all zeroes except for the Link ID Info
+	 * Present field. */
+	if ((le_to_host16(ml->ml_control) &
+	     ~BASIC_MULTI_LINK_CTRL_PRES_LINK_ID))
+		wpa_printf(MSG_DEBUG,
+			   "WNM: Ignore unsupported ML Control field bits: 0x%04x",
+			   le_to_host16(ml->ml_control) &
+			   ~BASIC_MULTI_LINK_CTRL_PRES_LINK_ID);
+
+	has_link_id = !!(le_to_host16(ml->ml_control) &
+			 BASIC_MULTI_LINK_CTRL_PRES_LINK_ID);
+
+	/* Followed by the Common Info Length and the MLD MAC Address fields */
+	common_info_len = pos[2];
+	if (common_info_len < 1 + ETH_ALEN) {
+		wpa_printf(MSG_DEBUG, "WNM: Too short ML Common Info: %u < 7",
+			   common_info_len);
+		return;
+	}
+
+	/* MLD MAC Address */
+	os_memcpy(rep->mld_addr, &pos[3], ETH_ALEN);
+
+	if (!has_link_id)
+		return;
+
+	if (common_info_len < 1 + ETH_ALEN + 1 || common_info_len + 2 > elen) {
+		wpa_printf(MSG_DEBUG,
+			   "WNM: ML Common Info too short or does not fit: %u (elen: %u)",
+			   common_info_len, elen);
+		return;
+	}
+
+	/* Link ID Info */
+	if ((pos[9] & EHT_ML_LINK_ID_MSK) >= MAX_NUM_MLD_LINKS) {
+		wpa_printf(MSG_DEBUG,
+			   "WNM: ML common info contains invalid link ID");
+		return;
+	}
+
+	rep->mld_links = BIT(pos[9] & EHT_ML_LINK_ID_MSK);
+
+	elen -= common_info_len + 2;
+	pos += common_info_len + 2;
+
+	/* Parse out per-STA information */
+	while (elen >= 2) {
+		u8 sub_elem_len = pos[1];
+
+		if (2 + sub_elem_len > elen) {
+			wpa_printf(MSG_DEBUG,
+				   "WNM: Invalid sub-element length: %u %u",
+				   2 + sub_elem_len, elen);
+			rep->mld_links = 0;
+			break;
+		}
+
+		if  (*pos == MULTI_LINK_SUB_ELEM_ID_PER_STA_PROFILE) {
+			const struct ieee80211_eht_per_sta_profile *sta_prof =
+				(const struct ieee80211_eht_per_sta_profile *)
+				(pos + 2);
+			u16 control;
+			u8 link_id;
+
+			if (sub_elem_len < sizeof(*sta_prof)) {
+				wpa_printf(MSG_DEBUG,
+					   "WNM: Invalid STA-profile length: %u",
+					   sub_elem_len);
+				rep->mld_links = 0;
+				break;
+			}
+
+			control = le_to_host16(sta_prof->sta_control);
+
+			link_id = control & EHT_PER_STA_RECONF_CTRL_LINK_ID_MSK;
+			rep->mld_links |= BIT(link_id);
+		}
+
+		pos += 2 + sub_elem_len;
+		elen -= 2 + sub_elem_len;
+	}
+
+	if (elen != 0) {
+		wpa_printf(MSG_DEBUG,
+			   "WNM: Data left at end of multi-link element: %u",
+			   elen);
+		rep->mld_links = 0;
+	}
 }
 
 
@@ -531,6 +649,9 @@ static void wnm_parse_neighbor_report_elem(struct neighbor_report *rep,
 		rep->mul_bssid->max_bssid_indicator = pos[0];
 		rep->mul_bssid->subelem_len = elen - 1;
 		os_memcpy(rep->mul_bssid->subelems, pos + 1, elen - 1);
+		break;
+	case WNM_NEIGHBOR_MULTI_LINK:
+		wnm_parse_neighbor_report_multi_link(rep, id, elen, pos);
 		break;
 	default:
 		wpa_printf(MSG_DEBUG,
@@ -723,10 +844,6 @@ static u32 wnm_get_bss_info(struct wpa_supplicant *wpa_s, struct wpa_bss *bss)
 		info |= NEI_REP_BSSID_INFO_APSD;
 	if (bss->caps & WLAN_CAPABILITY_RADIO_MEASUREMENT)
 		info |= NEI_REP_BSSID_INFO_RM;
-	if (bss->caps & WLAN_CAPABILITY_DELAYED_BLOCK_ACK)
-		info |= NEI_REP_BSSID_INFO_DELAYED_BA;
-	if (bss->caps & WLAN_CAPABILITY_IMM_BLOCK_ACK)
-		info |= NEI_REP_BSSID_INFO_IMM_BA;
 	if (wpa_bss_ies_eq(bss, wpa_s->current_bss, WLAN_EID_MOBILITY_DOMAIN))
 		info |= NEI_REP_BSSID_INFO_MOBILITY_DOMAIN;
 	if (wpa_bss_ies_eq(bss, wpa_s->current_bss, WLAN_EID_HT_CAP))
@@ -772,45 +889,45 @@ static int wnm_nei_rep_add_bss(struct wpa_supplicant *wpa_s,
 			       struct wpa_bss *bss, struct wpabuf **buf,
 			       u8 pref)
 {
-	const u8 *ie;
 	u8 op_class, chan;
-	int sec_chan = 0;
-	enum oper_chan_width vht = CONF_OPER_CHWIDTH_USE_HT;
+	int sec_chan = 0, chanwidth = 0;
+	struct ieee802_11_elems elems;
+	struct ieee80211_ht_operation *ht_oper;
 	enum phy_type phy_type;
 	u32 info;
-	struct ieee80211_ht_operation *ht_oper = NULL;
-	struct ieee80211_vht_operation *vht_oper = NULL;
 
-	ie = wpa_bss_get_ie(bss, WLAN_EID_HT_OPERATION);
-	if (ie && ie[1] >= 2) {
-		ht_oper = (struct ieee80211_ht_operation *) (ie + 2);
+	if (ieee802_11_parse_elems(wpa_bss_ie_ptr(bss), bss->ie_len, &elems,
+				   1) == ParseFailed)
+		return -2;
 
-		if (ht_oper->ht_param & HT_INFO_HT_PARAM_SECONDARY_CHNL_ABOVE)
+	chanwidth = get_operation_channel_width(&elems);
+	if (chanwidth == CHAN_WIDTH_UNKNOWN) {
+		wpa_printf(MSG_DEBUG, "Cannot determine channel width");
+		return -2;
+	}
+	ht_oper = (struct ieee80211_ht_operation *) elems.ht_operation;
+	if (ht_oper) {
+		u8 sec_chan_offset = ht_oper->ht_param &
+			HT_INFO_HT_PARAM_SECONDARY_CHNL_OFF_MASK;
+
+		if (sec_chan_offset == HT_INFO_HT_PARAM_SECONDARY_CHNL_ABOVE)
 			sec_chan = 1;
-		else if (ht_oper->ht_param &
+		else if (sec_chan_offset ==
 			 HT_INFO_HT_PARAM_SECONDARY_CHNL_BELOW)
 			sec_chan = -1;
 	}
 
-	ie = wpa_bss_get_ie(bss, WLAN_EID_VHT_OPERATION);
-	if (ie && ie[1] >= 1) {
-		vht_oper = (struct ieee80211_vht_operation *) (ie + 2);
-
-		if (vht_oper->vht_op_info_chwidth == CHANWIDTH_80MHZ ||
-		    vht_oper->vht_op_info_chwidth == CHANWIDTH_160MHZ ||
-		    vht_oper->vht_op_info_chwidth == CHANWIDTH_80P80MHZ)
-			vht = vht_oper->vht_op_info_chwidth;
-	}
-
-	if (ieee80211_freq_to_channel_ext(bss->freq, sec_chan, vht, &op_class,
-					  &chan) == NUM_HOSTAPD_MODES) {
+	if (ieee80211_freq_to_channel_ext(bss->freq, sec_chan, chanwidth,
+					  &op_class, &chan) ==
+	    NUM_HOSTAPD_MODES) {
 		wpa_printf(MSG_DEBUG,
 			   "WNM: Cannot determine operating class and channel");
 		return -2;
 	}
 
-	phy_type = ieee80211_get_phy_type(bss->freq, (ht_oper != NULL),
-					  (vht_oper != NULL));
+	phy_type = ieee80211_get_phy_type(bss->freq, elems.ht_operation != NULL,
+					  elems.vht_operation != NULL,
+					  elems.he_operation != NULL);
 	if (phy_type == PHY_TYPE_UNSPECIFIED) {
 		wpa_printf(MSG_DEBUG,
 			   "WNM: Cannot determine BSS phy type for Neighbor Report");
@@ -1095,6 +1212,17 @@ int wnm_scan_process(struct wpa_supplicant *wpa_s, bool pre_scan_check)
 		    wpa_supplicant_need_to_roam_within_ess(wpa_s, bss,
 							   current_bss, false))
 			return 0;
+#else /* CONFIG_NO_ROAMING */
+		/*
+		 * If android_force_roaming_enabled is true, run the same logic
+		 * as the CONFIG_NO_ROAMING not defined case.
+		 */
+		if (wpa_s && wpa_s->conf && wpa_s->conf->android_force_roaming_enabled) {
+			if (current_bss && bss != current_bss &&
+		    wpa_supplicant_need_to_roam_within_ess(wpa_s, bss,
+							   current_bss, false))
+			return 0;
+		}
 #endif /* CONFIG_NO_ROAMING */
 	}
 
@@ -1106,6 +1234,20 @@ int wnm_scan_process(struct wpa_supplicant *wpa_s, bool pre_scan_check)
 	    !wpa_supplicant_need_to_roam_within_ess(wpa_s, current_bss, bss,
 						    true))
 		bss = current_bss;
+#else /* CONFIG_NO_ROAMING */
+		/*
+		 * If android_force_roaming_enabled is true, run the same logic
+		 * as the CONFIG_NO_ROAMING not defined case.
+		 */
+		if (wpa_s && wpa_s->conf && wpa_s->conf->android_force_roaming_enabled) {
+			/* Apply normal roaming rules if we can stay with the current BSS */
+			if (current_bss && bss != current_bss &&
+				wpa_scan_res_match(wpa_s, 0, current_bss, wpa_s->current_ssid,
+						1, 0, false) &&
+				!wpa_supplicant_need_to_roam_within_ess(wpa_s, current_bss, bss,
+									true))
+				bss = current_bss;
+		}
 #endif /* CONFIG_NO_ROAMING */
 
 	if (!bss) {
@@ -1141,7 +1283,7 @@ send_bss_resp_fail:
 
 	wnm_btm_reset(wpa_s);
 
-	return 0;
+	return 1;
 }
 
 
@@ -1188,15 +1330,22 @@ static void wnm_dump_cand_list(struct wpa_supplicant *wpa_s)
 		return;
 	for (i = 0; i < wpa_s->wnm_num_neighbor_report; i++) {
 		struct neighbor_report *nei;
+		char mld_info[42] = "";
 
 		nei = &wpa_s->wnm_neighbor_report_elements[i];
+
+		if (!is_zero_ether_addr(nei->mld_addr))
+			os_snprintf(mld_info, sizeof(mld_info) - 1,
+				    " mld_addr=" MACSTR " links=0x%02x",
+				    MAC2STR(nei->mld_addr), nei->mld_links);
+
 		wpa_printf(MSG_DEBUG, "%u: " MACSTR
-			   " info=0x%x op_class=%u chan=%u phy=%u pref=%d freq=%d",
+			   " info=0x%x op_class=%u chan=%u phy=%u pref=%d freq=%d%s",
 			   i, MAC2STR(nei->bssid), nei->bssid_info,
 			   nei->regulatory_class,
 			   nei->channel_number, nei->phy_type,
 			   nei->preference_present ? nei->preference : -1,
-			   nei->freq);
+			   nei->freq, mld_info);
 	}
 }
 
@@ -1225,9 +1374,8 @@ static int chan_supported(struct wpa_supplicant *wpa_s, int freq)
 
 static void wnm_set_scan_freqs(struct wpa_supplicant *wpa_s)
 {
-	int *freqs;
-	int num_freqs = 0;
 	unsigned int i;
+	bool has_6ghz = false;
 
 	if (!wpa_s->wnm_neighbor_report_elements)
 		return;
@@ -1237,10 +1385,6 @@ static void wnm_set_scan_freqs(struct wpa_supplicant *wpa_s)
 
 	os_free(wpa_s->next_scan_freqs);
 	wpa_s->next_scan_freqs = NULL;
-
-	freqs = os_calloc(wpa_s->wnm_num_neighbor_report + 1, sizeof(int));
-	if (freqs == NULL)
-		return;
 
 	for (i = 0; i < wpa_s->wnm_num_neighbor_report; i++) {
 		struct neighbor_report *nei;
@@ -1255,22 +1399,86 @@ static void wnm_set_scan_freqs(struct wpa_supplicant *wpa_s)
 				   "WNM: Unknown neighbor operating frequency for "
 				   MACSTR " - scan all channels",
 				   MAC2STR(nei->bssid));
-			os_free(freqs);
+			os_free(wpa_s->next_scan_freqs);
+			wpa_s->next_scan_freqs = NULL;
 			return;
 		}
 		if (chan_supported(wpa_s, nei->freq))
-			add_freq(freqs, &num_freqs, nei->freq);
+			int_array_add_unique(&wpa_s->next_scan_freqs,
+					     nei->freq);
+		has_6ghz |= is_6ghz_freq(nei->freq);
 	}
 
-	if (num_freqs == 0) {
-		os_free(freqs);
+	if (!wpa_s->next_scan_freqs)
 		return;
-	}
 
 	wpa_printf(MSG_DEBUG,
-		   "WNM: Scan %d frequencies based on transition candidate list",
-		   num_freqs);
-	wpa_s->next_scan_freqs = freqs;
+		   "WNM: Scan %zu frequencies based on transition candidate list",
+		   int_array_len(wpa_s->next_scan_freqs));
+
+	/*
+	 * Candidates on 6 GHz channels might be collocated ones, and thus, in
+	 * order to discover them need to include the frequencies on the 2.4
+	 * and 5 GHz bands. Since the scan time can be long, optimize the case
+	 * of a single channel by forcing passive scan instead of doing a
+	 * collocated scan.
+	 */
+	if (has_6ghz) {
+		struct hostapd_channel_data *chan;
+		struct os_reltime now;
+
+		/* In case the candidate validity time is too short, force it
+		 * to be long enough to account for the longer scan time.
+		 */
+		os_get_reltime(&now);
+		now.sec += 5;
+
+		if (os_reltime_initialized(&wpa_s->wnm_cand_valid_until) &&
+		    !os_reltime_before(&wpa_s->wnm_cand_valid_until, &now)) {
+			wpa_printf(MSG_DEBUG,
+				   "WNM: Scan: 6 GHz: update validity time");
+
+			os_memcpy(&wpa_s->wnm_cand_valid_until, &now,
+				  sizeof(now));
+		}
+
+		if (int_array_len(wpa_s->next_scan_freqs) == 1) {
+			wpa_printf(MSG_DEBUG,
+				   "WNM: Scan: Single 6 GHz channel: passive");
+
+			wpa_s->scan_req = MANUAL_SCAN_REQ;
+			wpa_s->manual_scan_passive = 1;
+			return;
+		}
+
+		wpa_printf(MSG_DEBUG,
+			   "WNM: Scan: Add 2.4/5 GHz channels as well for 6 GHz discovery");
+
+		for (i = 0; i < wpa_s->hw.num_modes; i++) {
+			struct hostapd_hw_modes *mode = &wpa_s->hw.modes[i];
+			int j;
+
+			/* skip all the irrelevant modes */
+			if ((mode->mode != HOSTAPD_MODE_IEEE80211B &&
+			     mode->mode != HOSTAPD_MODE_IEEE80211G &&
+			     mode->mode != HOSTAPD_MODE_IEEE80211A) ||
+			    mode->is_6ghz)
+				continue;
+
+			for (j = 0; j < mode->num_channels; j++) {
+				chan = &mode->channels[j];
+				if (chan->flag & HOSTAPD_CHAN_DISABLED)
+					continue;
+
+				int_array_add_unique(&wpa_s->next_scan_freqs,
+						     chan->freq);
+			}
+		}
+
+		wpa_printf(MSG_DEBUG,
+			   "WNM: Scan %zu frequencies (including collocated)",
+			   int_array_len(wpa_s->next_scan_freqs));
+	}
 }
 
 
@@ -1437,11 +1645,13 @@ static void ieee802_11_rx_bss_trans_mgmt_req(struct wpa_supplicant *wpa_s,
 	disassoc_imminent = wpa_s->wnm_mode & WNM_BSS_TM_REQ_DISASSOC_IMMINENT;
 
 	/*
-	 * Based on IEEE P802.11be/D5.0, when a station is a non-AP MLD with
-	 * more than one affiliated link, the Link Removal Imminent field is
-	 * set to 1, and the BSS Termination Included field is set to 1, only
-	 * one of the links is removed and the other links remain associated.
-	 * Ignore the Disassociation Imminent field in such a case.
+	 * Based on IEEE Std 802.11be-2024, Table 9-538a (BSS Termination
+	 * Included and Link Removal Imminent fields encoding), when a station
+	 * is a non-AP MLD with more than one affiliated link, the Link Removal
+	 * Imminent field is set to 1, and the BSS Termination Included field
+	 * is set to 1, only one of the links is removed and the other links
+	 * remain associated. Ignore the Disassociation Imminent field in such
+	 * a case.
 	 *
 	 * TODO: We should check if the AP has more than one link.
 	 * TODO: We should pass the RX link and use that
@@ -1767,10 +1977,19 @@ static void ieee802_11_rx_wnm_notif_req_wfa(struct wpa_supplicant *wpa_s,
 
 
 static void ieee802_11_rx_wnm_notif_req(struct wpa_supplicant *wpa_s,
-					const u8 *sa, const u8 *frm, int len)
+					const u8 *da, const u8 *sa,
+					const u8 *frm, int len)
 {
 	const u8 *pos, *end;
 	u8 dialog_token, type;
+
+	if (is_multicast_ether_addr(da)) {
+		wpa_printf(MSG_DEBUG,
+			   "WNM: Ignore group-addressed WNM Notification Request frame (A1="
+			   MACSTR " A2=" MACSTR ")",
+			   MAC2STR(da), MAC2STR(sa));
+		return;
+	}
 
 	/* Dialog Token [1] | Type [1] | Subelements */
 
@@ -1880,10 +2099,12 @@ void ieee802_11_rx_wnm_action(struct wpa_supplicant *wpa_s,
 						 !(mgmt->da[0] & 0x01));
 		break;
 	case WNM_SLEEP_MODE_RESP:
-		ieee802_11_rx_wnmsleep_resp(wpa_s, pos, end - pos);
+		ieee802_11_rx_wnmsleep_resp(wpa_s, mgmt->da, mgmt->sa,
+					    pos, end - pos);
 		break;
 	case WNM_NOTIFICATION_REQ:
-		ieee802_11_rx_wnm_notif_req(wpa_s, mgmt->sa, pos, end - pos);
+		ieee802_11_rx_wnm_notif_req(wpa_s, mgmt->da, mgmt->sa,
+					    pos, end - pos);
 		break;
 	case WNM_COLLOCATED_INTERFERENCE_REQ:
 		ieee802_11_rx_wnm_coloc_intf_req(wpa_s, mgmt->sa, pos,
@@ -1983,7 +2204,9 @@ bool wnm_is_bss_excluded(struct wpa_supplicant *wpa_s, struct wpa_bss *bss)
 		struct neighbor_report *nei;
 
 		nei = &wpa_s->wnm_neighbor_report_elements[i];
-		if (!ether_addr_equal(nei->bssid, bss->bssid))
+		if (!ether_addr_equal(nei->bssid, bss->bssid) &&
+		    (is_zero_ether_addr(bss->mld_addr) ||
+		     !ether_addr_equal(nei->mld_addr, bss->mld_addr)))
 			continue;
 
 		if (nei->preference_present && nei->preference == 0)
@@ -1993,6 +2216,17 @@ bool wnm_is_bss_excluded(struct wpa_supplicant *wpa_s, struct wpa_bss *bss)
 		if (nei->drv_mbo_reject)
 			return true;
 #endif /* CONFIG_MBO */
+
+		/*
+		 * NOTE: We should select one entry and stick with it, but to
+		 * do that we need to refactor the BSS selection to be MLD
+		 * aware from the beginning. Instead we just check whether the
+		 * link is permitted in any possible configuration. We are not
+		 * supposed to do that, however the AP is able to reject a
+		 * subset of the requested links.
+		 */
+		if (nei->mld_links && !(nei->mld_links & BIT(bss->mld_link_id)))
+			continue;
 
 		break;
 	}

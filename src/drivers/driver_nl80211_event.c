@@ -20,6 +20,7 @@
 #include "common/ieee802_11_common.h"
 #include "driver_nl80211.h"
 
+
 static void
 nl80211_control_port_frame_tx_status(struct i802_bss *bss,
 				     const u8 *frame, size_t len,
@@ -188,6 +189,14 @@ static const char * nl80211_command_to_string(enum nl80211_commands cmd)
 	C2S(NL80211_CMD_SET_TID_TO_LINK_MAPPING)
 	C2S(NL80211_CMD_ASSOC_MLO_RECONF)
 	C2S(NL80211_CMD_EPCS_CFG)
+	C2S(NL80211_CMD_NAN_NEXT_DW_NOTIFICATION)
+	C2S(NL80211_CMD_NAN_CLUSTER_JOINED)
+	C2S(NL80211_CMD_INCUMBENT_SIGNAL_DETECT)
+	C2S(NL80211_CMD_NAN_SET_LOCAL_SCHED)
+	C2S(NL80211_CMD_NAN_SCHED_UPDATE_DONE)
+	C2S(NL80211_CMD_NAN_SET_PEER_SCHED)
+	C2S(NL80211_CMD_NAN_ULW_UPDATE)
+	C2S(NL80211_CMD_NAN_CHANNEL_EVAC)
 	C2S(__NL80211_CMD_AFTER_LAST)
 	}
 #undef C2S
@@ -225,6 +234,8 @@ static void mlme_event_auth(struct wpa_driver_nl80211_data *drv,
 	os_memset(drv->auth_attempt_bssid, 0, ETH_ALEN);
 	os_memset(&event, 0, sizeof(event));
 	os_memcpy(event.auth.peer, mgmt->sa, ETH_ALEN);
+	event.auth.frame_body = (const u8 *) &mgmt->u.auth;
+	event.auth.frame_body_len = len - 24;
 	event.auth.auth_type = le_to_host16(mgmt->u.auth.auth_alg);
 	event.auth.auth_transaction =
 		le_to_host16(mgmt->u.auth.auth_transaction);
@@ -287,6 +298,10 @@ static void mlme_event_assoc(struct wpa_driver_nl80211_data *drv,
 	}
 
 	status = le_to_host16(mgmt->u.assoc_resp.status_code);
+
+	if (TEST_FAIL_TAG("denied-unspec"))
+		status = WLAN_STATUS_ASSOC_DENIED_UNSPEC;
+
 	if (status != WLAN_STATUS_SUCCESS) {
 		os_memset(&event, 0, sizeof(event));
 		event.assoc_reject.bssid = mgmt->bssid;
@@ -781,7 +796,7 @@ static void nl80211_parse_mlo_info(struct wpa_driver_nl80211_data *drv,
 	if (!qca_roam_auth)
 		nl80211_parse_mlo_link_info(mlo, mlo_links);
 #ifdef CONFIG_DRIVER_NL80211_QCA
-	if (qca_roam_auth)
+	if (drv->chip_vendor_id == OUI_QCA && qca_roam_auth)
 		nl80211_parse_qca_vendor_mlo_link_info(mlo, mlo_links);
 #endif /* CONFIG_DRIVER_NL80211_QCA */
 
@@ -917,6 +932,47 @@ out:
 #endif /* CONFIG_DRIVER_NL80211_QCA */
 
 
+static void mlme_event_link_removal(struct wpa_driver_nl80211_data *drv,
+				    struct nlattr *mlo_links)
+{
+	struct nlattr *link;
+	u16 removed_links = 0;
+	int rem_links, i;
+
+	if (!mlo_links)
+		return;
+	nla_for_each_nested(link, mlo_links, rem_links) {
+		struct nlattr *tb[NL80211_ATTR_MAX + 1];
+		int link_id;
+
+		nla_parse(tb, NL80211_ATTR_MAX, nla_data(link), nla_len(link),
+			  NULL);
+
+		if (!tb[NL80211_ATTR_MLO_LINK_ID])
+			continue;
+
+		link_id = nla_get_u8(tb[NL80211_ATTR_MLO_LINK_ID]);
+		if (link_id >= MAX_NUM_MLD_LINKS)
+			continue;
+
+		removed_links |= BIT(link_id);
+	}
+
+	drv->sta_mlo_info.valid_links &= ~removed_links;
+	drv->sta_mlo_info.req_links &= ~removed_links;
+
+	for (i = 0; i < MAX_NUM_MLD_LINKS; i++) {
+		if (!(removed_links & BIT(i)))
+			continue;
+
+		os_memset(&drv->sta_mlo_info.links[i], 0,
+			  sizeof(drv->sta_mlo_info.links[i]));
+	}
+
+	wpa_supplicant_event(drv->ctx, EVENT_LINK_RECONFIG, NULL);
+}
+
+
 static void mlme_event_connect(struct wpa_driver_nl80211_data *drv,
 			       enum nl80211_commands cmd, bool qca_roam_auth,
 			       struct nlattr *status,
@@ -1009,7 +1065,7 @@ static void mlme_event_connect(struct wpa_driver_nl80211_data *drv,
 				nla_get_u16(fils_erp_next_seq_num);
 
 #ifdef CONFIG_DRIVER_NL80211_QCA
-		if (drv->get_sta_info_vendor_cmd_avail) {
+		if (drv->chip_vendor_id == OUI_QCA && drv->get_sta_info_vendor_cmd_avail) {
 			enum qca_sta_connect_fail_reason_codes reason_code;
 
 			reason_code = drv_get_connect_fail_reason_code(drv);
@@ -1118,7 +1174,7 @@ static void mlme_event_connect(struct wpa_driver_nl80211_data *drv,
 	drv->sta_mlo_info.default_map = true;
 
 #ifdef CONFIG_DRIVER_NL80211_QCA
-	if (drv->pending_t2lm_data)
+	if (drv->chip_vendor_id == OUI_QCA && drv->pending_t2lm_data)
 		qca_nl80211_tid_to_link_map_event(drv, drv->pending_t2lm_data,
 						  drv->pending_t2lm_data_len);
 	else
@@ -1410,6 +1466,23 @@ static void mlme_event_mgmt(struct i802_bss *bss,
 }
 
 
+static bool find_send_frame_cookie(struct wpa_driver_nl80211_data *drv,
+				   u64 cookie_val, unsigned int *idx)
+{
+	unsigned int i;
+
+	for (i = 0; i < drv->num_send_frame_cookies; i++) {
+		if (cookie_val == drv->send_frame_cookies[i]) {
+			if (idx)
+				*idx = i;
+			return true;
+		}
+	}
+
+	return false;
+}
+
+
 static void mlme_event_mgmt_tx_status(struct i802_bss *bss,
 				      struct nlattr *cookie, const u8 *frame,
 				      size_t len, struct nlattr *ack)
@@ -1445,15 +1518,42 @@ static void mlme_event_mgmt_tx_status(struct i802_bss *bss,
 
 	if (!is_ap_interface(drv->nlmode) &&
 	    WLAN_FC_GET_STYPE(fc) == WLAN_FC_STYPE_ACTION) {
+		bool known = false;
+		unsigned int i;
+
 		if (!cookie)
 			return;
+
+		if (cookie_val == drv->send_frame_cookie) {
+			known = true;
+			drv->send_frame_cookie = (u64) -1;
+		}
+
+		if ((drv->nlmode == NL80211_IFTYPE_NAN ||
+		     drv->nlmode == NL80211_IFTYPE_NAN_DATA) &&
+		    drv->num_send_frame_cookies > 0 &&
+		    find_send_frame_cookie(drv, cookie_val, &i)) {
+			/*
+			 * Check the cookie is stored for previously sent
+			 * frames. If it is found, remove it and in case of NAN
+			 * mark it as known.
+			 */
+			if (i + 1 < drv->num_send_frame_cookies)
+				os_memmove(&drv->send_frame_cookies[i],
+					   &drv->send_frame_cookies[i + 1],
+					   (drv->num_send_frame_cookies -
+					    (i + 1)) * sizeof(u64));
+
+			drv->num_send_frame_cookies--;
+			known = true;
+		}
 
 		wpa_printf(MSG_DEBUG,
 			   "nl80211: Frame TX status: cookie=0x%llx%s (ack=%d)",
 			   (long long unsigned int) cookie_val,
-			   cookie_val == drv->send_frame_cookie ?
-			   " (match)" : " (unknown)", ack != NULL);
-		if (cookie_val != drv->send_frame_cookie)
+			   known ? " (match)" : " (unknown)", ack != NULL);
+
+		if (!known)
 			return;
 	} else if (!is_ap_interface(drv->nlmode) &&
 		   WLAN_FC_GET_STYPE(fc) == WLAN_FC_STYPE_AUTH) {
@@ -1654,6 +1754,69 @@ static void mlme_event_unprot_beacon(struct wpa_driver_nl80211_data *drv,
 	os_memset(&event, 0, sizeof(event));
 	event.unprot_beacon.sa = mgmt->sa;
 	wpa_supplicant_event(drv->ctx, EVENT_UNPROT_BEACON, &event);
+}
+
+
+static void mlme_event_link_addition(struct i802_bss *bss, const u8 *frame,
+				     size_t len)
+{
+	const struct ieee80211_mgmt *mgmt;
+	union wpa_event_data event;
+	u16 curr_valid_links, added_links;
+	u8 count;
+	const u8 *resp_ie;
+	const u8 *end;
+	struct wpa_driver_nl80211_data *drv = bss->drv;
+
+	if (!frame) {
+		wpa_printf(MSG_DEBUG,
+			   "Link Reconfiguration Response frame is NULL - unspecified reason");
+		return;
+	}
+	end = frame + len;
+
+	os_memset(&event, 0, sizeof(event));
+
+	mgmt = (const struct ieee80211_mgmt *) frame;
+
+	if (len < 24 + 1 + sizeof(mgmt->u.action.u.link_reconf_resp)) {
+		wpa_printf(MSG_DEBUG,
+			   "nl80211: Too short Link Reconfig Response frame");
+		return;
+	}
+
+	count = mgmt->u.action.u.link_reconf_resp.count;
+	event.reconfig_info.count = count;
+	resp_ie = mgmt->u.action.u.link_reconf_resp.variable;
+	if (end - resp_ie < 3 * count) {
+		wpa_printf(MSG_DEBUG,
+			   "nl80211: Truncated Link Reconfig Response frame");
+		return;
+	}
+	event.reconfig_info.status_list = resp_ie;
+	resp_ie += 3 * count;
+	curr_valid_links = drv->sta_mlo_info.valid_links;
+
+	if (get_sta_mlo_interface_info(bss) < 0) {
+		wpa_printf(MSG_INFO, "nl80211: Failed to get STA MLO info");
+		return;
+	}
+
+	if (!nl80211_get_assoc_bssid(bss)) {
+		wpa_printf(MSG_INFO,
+			   "nl80211: Failed to get BSSID info for newly added links");
+		return;
+	}
+
+	added_links = ~curr_valid_links & drv->sta_mlo_info.valid_links;
+
+	event.reconfig_info.resp_ie = resp_ie;
+	event.reconfig_info.resp_ie_len = end - resp_ie;
+	event.reconfig_info.added_links = added_links;
+
+	drv->sta_mlo_info.req_links = drv->sta_mlo_info.valid_links;
+
+	wpa_supplicant_event(drv->ctx, EVENT_SETUP_LINK_RECONFIG, &event);
 }
 
 
@@ -2178,7 +2341,7 @@ static void nl80211_cqm_event(struct i802_bss *bss, struct nlattr *tb[])
 	 * nl80211_get_link_signal() and nl80211_get_link_noise() set default
 	 * values in case querying the driver fails.
 	 */
-	res = nl80211_get_link_signal(drv, drv->bssid, &ed.signal_change.data);
+	res = nl80211_get_link_signal(bss, drv->bssid, &ed.signal_change.data);
 	if (res == 0) {
 		wpa_printf(MSG_DEBUG, "nl80211: Signal: %d dBm  txrate: %lu",
 			   ed.signal_change.data.signal,
@@ -2188,7 +2351,7 @@ static void nl80211_cqm_event(struct i802_bss *bss, struct nlattr *tb[])
 			   "nl80211: Querying the driver for signal info failed");
 	}
 
-	res = nl80211_get_link_noise(drv, &ed.signal_change);
+	res = nl80211_get_link_noise(bss, &ed.signal_change);
 	if (res == 0) {
 		wpa_printf(MSG_DEBUG, "nl80211: Noise: %d dBm",
 			   ed.signal_change.current_noise);
@@ -2685,6 +2848,8 @@ static void nl80211_spurious_frame(struct i802_bss *bss, struct nlattr **tb,
 	event.rx_from_unknown.bssid = bss->addr;
 	event.rx_from_unknown.addr = nla_data(tb[NL80211_ATTR_MAC]);
 	event.rx_from_unknown.wds = wds;
+	event.rx_from_unknown.link_id = tb[NL80211_ATTR_MLO_LINK_ID] ?
+		nla_get_u8(tb[NL80211_ATTR_MLO_LINK_ID]) : -1;
 
 	wpa_supplicant_event(drv->ctx, EVENT_RX_FROM_UNKNOWN, &event);
 }
@@ -3228,10 +3393,11 @@ static void qca_nl80211_pasn_auth(struct i802_bss *bss, u8 *data, size_t len)
 	struct nlattr *attr;
 	struct nlattr *tb[QCA_WLAN_VENDOR_ATTR_MAX + 1];
 	struct nlattr *cfg[QCA_WLAN_VENDOR_ATTR_PASN_PEER_MAX + 1];
-	unsigned int n_peers = 0, idx = 0;
+	unsigned int n_peers = 0, idx = 0, i;
 	int rem_conf;
 	enum qca_wlan_vendor_pasn_action action;
 	union wpa_event_data event;
+	char *pw[WPAS_MAX_PASN_PEERS];
 
 	if (nla_parse(tb, QCA_WLAN_VENDOR_ATTR_PASN_MAX,
 		      (struct nlattr *) data, len, NULL) ||
@@ -3240,6 +3406,7 @@ static void qca_nl80211_pasn_auth(struct i802_bss *bss, u8 *data, size_t len)
 		return;
 	}
 
+	os_memset(&pw, 0, sizeof(pw));
 	os_memset(&event, 0, sizeof(event));
 	action = nla_get_u32(tb[QCA_WLAN_VENDOR_ATTR_PASN_ACTION]);
 	switch (action) {
@@ -3281,7 +3448,49 @@ static void qca_nl80211_pasn_auth(struct i802_bss *bss, u8 *data, size_t len)
 				  nla_data(nl_peer), ETH_ALEN);
 		if (cfg[QCA_WLAN_VENDOR_ATTR_PASN_PEER_LTF_KEYSEED_REQUIRED])
 			event.pasn_auth.peer[idx].ltf_keyseed_required = true;
+		if (cfg[QCA_WLAN_VENDOR_ATTR_PASN_PEER_AKM]) {
+			u32 akmp = nla_get_u32(
+				cfg[QCA_WLAN_VENDOR_ATTR_PASN_PEER_AKM]);
+
+			event.pasn_auth.peer[idx].akmp =
+				rsn_key_mgmt_to_wpa_akm(akmp);
+		}
+		if (cfg[QCA_WLAN_VENDOR_ATTR_PASN_PEER_CIPHER]) {
+			u32 cipher = nla_get_u32(
+				cfg[QCA_WLAN_VENDOR_ATTR_PASN_PEER_CIPHER]);
+
+			event.pasn_auth.peer[idx].cipher =
+				rsn_cipher_suite_to_wpa_cipher(cipher);
+		}
+		if (cfg[QCA_WLAN_VENDOR_ATTR_PASN_PEER_PASSWORD]) {
+			const char *password;
+			size_t password_len;
+
+			password_len = nla_len(
+				cfg[QCA_WLAN_VENDOR_ATTR_PASN_PEER_PASSWORD]);
+			password = nla_data(
+				cfg[QCA_WLAN_VENDOR_ATTR_PASN_PEER_PASSWORD]);
+			pw[idx] = os_zalloc(password_len + 1);
+			if (!pw[idx])
+				goto fail;
+			os_memcpy(pw[idx], password, password_len);
+			event.pasn_auth.peer[idx].password = pw[idx];
+		}
+		if (cfg[QCA_WLAN_VENDOR_ATTR_PASN_PEER_COOKIE]) {
+			event.pasn_auth.peer[idx].comeback_len =
+				nla_len(cfg[QCA_WLAN_VENDOR_ATTR_PASN_PEER_COOKIE]);
+			event.pasn_auth.peer[idx].comeback =
+				nla_data(cfg[QCA_WLAN_VENDOR_ATTR_PASN_PEER_COOKIE]);
+		}
+
+		wpa_printf(MSG_DEBUG, "nl80211: PASN auth action: peer addr "
+			   MACSTR " AKMP 0x%x cipher 0x%x",
+			   MAC2STR(event.pasn_auth.peer[idx].peer_addr),
+			   event.pasn_auth.peer[idx].akmp,
+			   event.pasn_auth.peer[idx].cipher);
 		idx++;
+		if (idx == WPAS_MAX_PASN_PEERS)
+			break;
 	}
 	event.pasn_auth.num_peers = n_peers;
 
@@ -3290,9 +3499,119 @@ static void qca_nl80211_pasn_auth(struct i802_bss *bss, u8 *data, size_t len)
 		   event.pasn_auth.action,
 		   event.pasn_auth.num_peers);
 	wpa_supplicant_event(bss->ctx, EVENT_PASN_AUTH, &event);
+fail:
+	for (i = 0; i < idx; i++)
+		str_clear_free(pw[i]);
 }
 
 #endif /* CONFIG_PASN */
+
+
+/* Converts nl80211_auth_type to WLAN_AUTH_* format */
+static int get_auth_algo(enum nl80211_auth_type auth_alg)
+{
+	switch (auth_alg) {
+	case NL80211_AUTHTYPE_OPEN_SYSTEM:
+		return WLAN_AUTH_OPEN;
+	case NL80211_AUTHTYPE_SHARED_KEY:
+		return WLAN_AUTH_SHARED_KEY;
+	case NL80211_AUTHTYPE_FT:
+		return WLAN_AUTH_FT;
+	case NL80211_AUTHTYPE_SAE:
+		return WLAN_AUTH_SAE;
+	case NL80211_AUTHTYPE_FILS_SK:
+		return WLAN_AUTH_FILS_SK;
+	case NL80211_AUTHTYPE_FILS_SK_PFS:
+		return WLAN_AUTH_FILS_SK_PFS;
+	case NL80211_AUTHTYPE_FILS_PK:
+		return WLAN_AUTH_FILS_PK;
+	case NL80211_AUTHTYPE_EPPKE:
+		return WLAN_AUTH_EPPKE;
+	default:
+		return -1;
+	}
+}
+
+
+static void qca_nl80211_external_auth(struct wpa_driver_nl80211_data *drv,
+				      u8 *data, size_t len)
+{
+	union wpa_event_data event;
+	struct external_auth *ea;
+	enum qca_wlan_vendor_external_auth_action act;
+	char mld_addr[50];
+	struct nlattr *tb[QCA_WLAN_VENDOR_ATTR_MAX + 1];
+
+	if (nla_parse(tb, QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_MAX,
+		      (struct nlattr *) data, len, NULL) ||
+	    !tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_AKM] ||
+	    !tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_ACTION] ||
+	    !tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_BSSID] ||
+	    !tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_SSID] ||
+	    !tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_ALGO])
+		return;
+
+	os_memset(&event, 0, sizeof(event));
+	ea = &event.external_auth;
+	act = nla_get_u32(tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_ACTION]);
+	switch (act) {
+	case QCA_WLAN_VENDOR_EXTERNAL_AUTH_START:
+		ea->action = EXT_AUTH_START;
+		break;
+	case QCA_WLAN_VENDOR_EXTERNAL_AUTH_ABORT:
+		ea->action = EXT_AUTH_ABORT;
+		break;
+	default:
+		return;
+	}
+
+	ea->key_mgmt_suite =
+		nla_get_u32(tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_AKM]);
+	ea->ssid_len = nla_len(tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_SSID]);
+	if (ea->ssid_len > SSID_MAX_LEN)
+		return;
+	ea->ssid = nla_data(tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_SSID]);
+	ea->bssid = nla_data(tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_BSSID]);
+	ea->auth_alg = get_auth_algo(
+		nla_get_u32(tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_ALGO]));
+	if (tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_PAIRWISE_CIPHER])
+		ea->pairwise_cipher = rsn_cipher_suite_to_wpa_cipher(
+			nla_get_u32(tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_PAIRWISE_CIPHER]));
+	if (tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_GROUP_CIPHER])
+		ea->group_cipher = rsn_cipher_suite_to_wpa_cipher(
+			nla_get_u32(tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_GROUP_CIPHER]));
+	if (tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_GROUP_MGMT_CIPHER])
+		ea->group_mgmt_cipher = rsn_cipher_suite_to_wpa_cipher(
+			nla_get_u32(tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_GROUP_MGMT_CIPHER]));
+	if (tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_RSN_CAPAB])
+		ea->rsn_capab =
+			nla_get_u16(tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_RSN_CAPAB]);
+	if (tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_RSNXE_DATA]) {
+		ea->rsnxe_data =
+			nla_data(tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_RSNXE_DATA]);
+		ea->rsnxe_data_len =
+			nla_len(tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_RSNXE_DATA]);
+	}
+
+	mld_addr[0] = '\0';
+	if (tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_AP_MLD_ADDR]) {
+		ea->mld_addr = nla_data(
+			tb[QCA_WLAN_VENDOR_ATTR_EXTERNAL_AUTH_AP_MLD_ADDR]);
+		os_snprintf(mld_addr, sizeof(mld_addr), ", MLD ADDR=" MACSTR,
+			    MAC2STR(ea->mld_addr));
+	}
+
+	wpa_printf(MSG_DEBUG,
+		   "nl80211: %s: %u, AKM=0x%x, SSID=%s, auth algo=%d, pairwise_cipher=%u, group_cipher=%u, group_mgmt_cipher=%u, rsn_capab=0x%x, BSSID="
+		   MACSTR "%s",
+		   __func__, ea->action, ea->key_mgmt_suite,
+		   wpa_ssid_txt(ea->ssid, ea->ssid_len),
+		   ea->auth_alg, ea->pairwise_cipher, ea->group_cipher,
+		   ea->group_mgmt_cipher, ea->rsn_capab,
+		   MAC2STR(ea->bssid), mld_addr);
+	drv->qca_vendor_ext_auth = 1;
+	wpa_supplicant_event(drv->ctx, EVENT_EXTERNAL_AUTH, &event);
+}
 
 #endif /* CONFIG_DRIVER_NL80211_QCA */
 
@@ -3341,6 +3660,9 @@ static void nl80211_vendor_event_qca(struct i802_bss *bss,
 	case QCA_NL80211_VENDOR_SUBCMD_LINK_RECONFIG:
 		qca_nl80211_link_reconfig_event(bss->drv, data, len);
 		break;
+	case QCA_NL80211_VENDOR_SUBCMD_EXTERNAL_AUTH:
+		qca_nl80211_external_auth(bss->drv, data, len);
+		break;
 #endif /* CONFIG_DRIVER_NL80211_QCA */
 	default:
 		wpa_printf(MSG_DEBUG,
@@ -3378,7 +3700,7 @@ static void brcm_nl80211_acs_select_ch(struct wpa_driver_nl80211_data *drv,
 	if (tb[BRCM_VENDOR_ATTR_ACS_VHT_SEG0_CENTER_CHANNEL])
 		event.acs_selected_channels.vht_seg0_center_ch =
 			nla_get_u8(tb[BRCM_VENDOR_ATTR_ACS_VHT_SEG0_CENTER_CHANNEL]);
-	if (tb[BRCM_VENDOR_ATTR_ACS_VHT_SEG0_CENTER_CHANNEL])
+	if (tb[BRCM_VENDOR_ATTR_ACS_VHT_SEG1_CENTER_CHANNEL])
 		event.acs_selected_channels.vht_seg1_center_ch =
 			nla_get_u8(tb[BRCM_VENDOR_ATTR_ACS_VHT_SEG1_CENTER_CHANNEL]);
 	if (tb[BRCM_VENDOR_ATTR_ACS_CHWIDTH])
@@ -3981,6 +4303,170 @@ static void nl80211_obss_color_event(struct i802_bss *bss,
 
 #endif /* CONFIG_IEEE80211AX */
 
+#ifdef CONFIG_NAN
+
+static void nl80211_nan_cluster_joined_event(struct wpa_driver_nl80211_data *drv,
+					     struct nlattr **tb)
+{
+	union wpa_event_data data;
+
+	wpa_printf(MSG_DEBUG, "nl80211: NAN cluster joined event");
+
+	if (!tb[NL80211_ATTR_MAC])
+		return;
+
+	os_memset(&data, 0, sizeof(data));
+
+	data.nan_cluster_join_info.bssid = nla_data(tb[NL80211_ATTR_MAC]);
+	data.nan_cluster_join_info.new_cluster =
+		!!nla_get_flag(tb[NL80211_ATTR_NAN_NEW_CLUSTER]);
+
+	wpa_supplicant_event(drv->ctx, EVENT_NAN_CLUSTER_JOIN, &data);
+}
+
+
+static void nl80211_nan_next_dw_event(struct wpa_driver_nl80211_data *drv,
+				      struct nlattr **tb)
+{
+	union wpa_event_data data;
+
+	wpa_printf(MSG_DEBUG, "nl80211: NAN Next DW event");
+
+	if (!tb[NL80211_ATTR_WIPHY_FREQ])
+		return;
+
+	os_memset(&data, 0, sizeof(data));
+
+	data.nan_next_dw_info.freq =
+		nla_get_u32(tb[NL80211_ATTR_WIPHY_FREQ]);
+	wpa_supplicant_event(drv->ctx, EVENT_NAN_NEXT_DW, &data);
+}
+
+static void
+nl80211_nan_sched_update_done_event(struct wpa_driver_nl80211_data *drv,
+				    struct nlattr **tb)
+{
+	union wpa_event_data data;
+
+	wpa_printf(MSG_DEBUG, "nl80211: NAN schedule update done event");
+
+	os_memset(&data, 0, sizeof(data));
+	data.nan_sched_update_done_info.success =
+		!!tb[NL80211_ATTR_NAN_SCHED_UPDATE_SUCCESS];
+
+	wpa_supplicant_event(drv->ctx, EVENT_NAN_SCHED_UPDATE_DONE, &data);
+}
+
+
+static void nl80211_nan_ulw_update_event(struct wpa_driver_nl80211_data *drv,
+					 struct nlattr **tb)
+{
+	union wpa_event_data data;
+
+	wpa_printf(MSG_DEBUG, "nl80211: NAN ULW update event");
+
+	os_memset(&data, 0, sizeof(data));
+
+	if (tb[NL80211_ATTR_NAN_ULW]) {
+		data.nan_ulw_update_info.ulw =
+			nla_data(tb[NL80211_ATTR_NAN_ULW]);
+		data.nan_ulw_update_info.ulw_len =
+			nla_len(tb[NL80211_ATTR_NAN_ULW]);
+	}
+
+	wpa_supplicant_event(drv->ctx, EVENT_NAN_ULW_UPDATE, &data);
+}
+
+#endif /* CONFIG_NAN */
+
+static void nl80211_incumbt_sig_intf_event(struct i802_bss *bss,
+					   struct nlattr **tb)
+{
+	struct wpa_driver_nl80211_data *drv = bss->drv;
+	union wpa_event_data data;
+	struct i802_bss *bss_iter;
+
+	if (!tb[NL80211_ATTR_WIPHY_FREQ] || !tb[NL80211_ATTR_CHANNEL_WIDTH] ||
+	    !tb[NL80211_ATTR_CENTER_FREQ1] ||
+	    !tb[NL80211_ATTR_INCUMBENT_SIGNAL_INTERFERENCE_BITMAP])
+		return;
+
+	os_memset(&data, 0, sizeof(data));
+
+	data.incumbt_sig_intf_event.freq =
+		nla_get_u32(tb[NL80211_ATTR_WIPHY_FREQ]);
+
+	data.incumbt_sig_intf_event.chan_width =
+		convert2width(nla_get_u32(tb[NL80211_ATTR_CHANNEL_WIDTH]));
+
+	data.incumbt_sig_intf_event.cf1 =
+		nla_get_u32(tb[NL80211_ATTR_CENTER_FREQ1]);
+
+	if (tb[NL80211_ATTR_CENTER_FREQ2])
+		data.incumbt_sig_intf_event.cf2 =
+			nla_get_u32(tb[NL80211_ATTR_CENTER_FREQ2]);
+
+	data.incumbt_sig_intf_event.chan_bw_interference_bitmap =
+		nla_get_u32(tb[NL80211_ATTR_INCUMBENT_SIGNAL_INTERFERENCE_BITMAP]);
+
+	data.incumbt_sig_intf_event.link_id =
+		nl80211_get_link_id_by_freq(bss,
+					    data.incumbt_sig_intf_event.freq);
+	if (data.incumbt_sig_intf_event.link_id == NL80211_DRV_LINK_ID_NA) {
+		/* For non-MLO operation, freq should still match */
+		if (!bss->valid_links &&
+		    (int) bss->links[0].freq ==
+		    data.incumbt_sig_intf_event.freq)
+			goto process_incumbt_intf_event;
+	} else {
+		/* Valid link ID was found */
+		goto process_incumbt_intf_event;
+	}
+
+	wpa_printf(MSG_DEBUG,
+		   "nl80211: Checking suitable BSS for the incumbent intereference event");
+
+	/* This event comes without ifidx and wdev_id. Hence need to check on
+	 * all BSSs. */
+	for (bss_iter = drv->first_bss; bss_iter; bss_iter = bss_iter->next) {
+		data.incumbt_sig_intf_event.link_id =
+			nl80211_get_link_id_by_freq(
+				bss_iter, data.incumbt_sig_intf_event.freq);
+		if (data.incumbt_sig_intf_event.link_id ==
+		    NL80211_DRV_LINK_ID_NA) {
+			/* For non-MLO operation, freq should still match */
+			if (!bss_iter->valid_links &&
+			    (int) bss_iter->links[0].freq ==
+			    data.incumbt_sig_intf_event.freq) {
+				bss = bss_iter;
+				goto process_incumbt_intf_event;
+			}
+		} else {
+			/* Valid link ID was found */
+			bss = bss_iter;
+			goto process_incumbt_intf_event;
+		}
+	}
+
+	wpa_printf(MSG_DEBUG,
+		   "nl80211: Incumbent signal interference event on unknown freq on %s",
+		   bss->ifname);
+
+	return;
+
+process_incumbt_intf_event:
+	wpa_printf(MSG_DEBUG,
+		   "nl80211: Incumbent signal interference event on freq %d MHz, width: %d, cf1: %d MHz, cf2: %d MHz, bitmap: 0x%x, link_id: %d",
+		   data.incumbt_sig_intf_event.freq,
+		   data.incumbt_sig_intf_event.chan_width,
+		   data.incumbt_sig_intf_event.cf1,
+		   data.incumbt_sig_intf_event.cf2,
+		   data.incumbt_sig_intf_event.chan_bw_interference_bitmap,
+		   data.incumbt_sig_intf_event.link_id);
+
+	wpa_supplicant_event(bss->ctx, EVENT_INCUMBT_SIG_INTF_DETECTED, &data);
+}
+
 
 static void do_process_drv_event(struct i802_bss *bss, int cmd,
 				 struct nlattr **tb)
@@ -3993,7 +4479,7 @@ static void do_process_drv_event(struct i802_bss *bss, int cmd,
 		   cmd, nl80211_command_to_string(cmd), bss->ifname);
 
 #ifdef CONFIG_DRIVER_NL80211_QCA
-	if (cmd == NL80211_CMD_ROAM &&
+	if (drv->chip_vendor_id == OUI_QCA && cmd == NL80211_CMD_ROAM &&
 	    (drv->capa.flags & WPA_DRIVER_FLAGS_KEY_MGMT_OFFLOAD)) {
 		if (drv->pending_roam_data) {
 			wpa_printf(MSG_DEBUG,
@@ -4164,6 +4650,11 @@ static void do_process_drv_event(struct i802_bss *bss, int cmd,
 		break;
 	case NL80211_CMD_REG_CHANGE:
 	case NL80211_CMD_WIPHY_REG_CHANGE:
+		if (cmd == NL80211_CMD_REG_CHANGE &&
+		    (drv->capa.flags &
+		     WPA_DRIVER_FLAGS_SELF_MANAGED_REGULATORY))
+			break;
+
 		nl80211_reg_change_event(drv, tb);
 		break;
 	case NL80211_CMD_REG_BEACON_HINT:
@@ -4244,7 +4735,27 @@ static void do_process_drv_event(struct i802_bss *bss, int cmd,
 		break;
 #endif /* CONFIG_IEEE80211AX */
 	case NL80211_CMD_LINKS_REMOVED:
-		wpa_supplicant_event(drv->ctx, EVENT_LINK_RECONFIG, NULL);
+		mlme_event_link_removal(drv, tb[NL80211_ATTR_MLO_LINKS]);
+		break;
+	case NL80211_CMD_ASSOC_MLO_RECONF:
+		mlme_event_link_addition(bss, nla_data(frame), nla_len(frame));
+		break;
+#ifdef CONFIG_NAN
+	case NL80211_CMD_NAN_CLUSTER_JOINED:
+		nl80211_nan_cluster_joined_event(drv, tb);
+		break;
+	case NL80211_CMD_NAN_NEXT_DW_NOTIFICATION:
+		nl80211_nan_next_dw_event(drv, tb);
+		break;
+	case NL80211_CMD_NAN_SCHED_UPDATE_DONE:
+		nl80211_nan_sched_update_done_event(drv, tb);
+		break;
+	case NL80211_CMD_NAN_ULW_UPDATE:
+		nl80211_nan_ulw_update_event(drv, tb);
+		break;
+#endif /* CONFIG_NAN */
+	case NL80211_CMD_INCUMBENT_SIGNAL_DETECT:
+		nl80211_incumbt_sig_intf_event(bss, tb);
 		break;
 	default:
 		wpa_dbg(drv->ctx, MSG_DEBUG, "nl80211: Ignored unknown event "
@@ -4281,6 +4792,11 @@ int process_global_event(struct nl_msg *msg, void *arg)
 	int wdev_id_set = 0;
 	int wiphy_idx_set = 0;
 	bool processed = false;
+	int res;
+
+	res = nl80211_reply_hook(global, msg, process_global_event, arg);
+	if (res != NL_OK)
+		return res;
 
 	/* Event marker, all prior events have been processed */
 	if (gnlh->cmd == NL80211_CMD_GET_PROTOCOL_FEATURES) {
@@ -4323,11 +4839,26 @@ int process_global_event(struct nl_msg *msg, void *arg)
 			      struct wpa_driver_nl80211_data, list) {
 		unsigned int unique_drv_id = drv->unique_drv_id;
 
+		/* First pass: Check for exact ifindex match for events directed
+		 * to a specific interface to avoid incorrect selection based on
+		 * matching rules for bridged interfaces. */
+		if (ifidx != -1) {
+			for (bss = drv->first_bss; bss; bss = bss->next) {
+				if (ifidx == bss->ifindex) {
+					do_process_drv_event(bss, gnlh->cmd,
+							     tb);
+					return NL_SKIP;
+				}
+			}
+		}
+
+		/* Second pass: Check all other conditions including bridge */
 		for (bss = drv->first_bss; bss; bss = bss->next) {
 			if (wiphy_idx_set)
 				wiphy_idx = nl80211_get_wiphy_index(bss);
 			if ((ifidx == -1 && !wiphy_idx_set && !wdev_id_set) ||
-			    ifidx == bss->ifindex ||
+			    (bss->br_ifindex > 0 &&
+			     nl80211_has_ifidx(drv, bss->br_ifindex, ifidx)) ||
 			    (wiphy_idx_set && wiphy_idx == wiphy_idx_rx) ||
 			    (wdev_id_set && bss->wdev_id_set &&
 			     wdev_id == bss->wdev_id)) {
@@ -4371,6 +4902,12 @@ int process_bss_event(struct nl_msg *msg, void *arg)
 	struct i802_bss *bss = arg;
 	struct genlmsghdr *gnlh = nlmsg_data(nlmsg_hdr(msg));
 	struct nlattr *tb[NL80211_ATTR_MAX + 1];
+	int res;
+
+	res = nl80211_reply_hook(bss->drv->global, msg,
+				 process_bss_event, arg);
+	if (res != NL_OK)
+		return res;
 
 	nla_parse(tb, NL80211_ATTR_MAX, genlmsg_attrdata(gnlh, 0),
 		  genlmsg_attrlen(gnlh, 0), NULL);

@@ -9,6 +9,7 @@
 #ifndef P2P_H
 #define P2P_H
 
+#include "ap/sta_info.h"
 #include "common/ieee802_11_defs.h"
 #include "wps/wps.h"
 #include "common/wpa_common.h"
@@ -44,7 +45,7 @@ struct weighted_pcl;
 /**
  * P2P_MAX_REG_CLASSES - Maximum number of regulatory classes
  */
-#define P2P_MAX_REG_CLASSES 15
+#define P2P_MAX_REG_CLASSES 20
 
 /**
  * P2P_MAX_REG_CLASS_CHANNELS - Maximum number of channels per regulatory class
@@ -746,7 +747,6 @@ struct p2p_config {
 	 */
 	bool chan_switch_req_enable;
 
-#ifdef CONFIG_TESTING_OPTIONS
 	/**
 	 * Operating class for own operational channel in Invitation Response
 	 */
@@ -756,7 +756,6 @@ struct p2p_config {
 	 * inv_op_channel - Own operational channel in Invitation Response
 	 */
 	u8 inv_op_channel;
-#endif /* CONFIG_TESTING_OPTIONS */
 
 	/**
 	 * cb_ctx - Context to use with callback functions
@@ -1442,6 +1441,14 @@ struct p2p_config {
 	 * Returns: 0 on success, -1 on failure
 	 */
 	int (*pasn_validate_pmkid)(void *ctx, const u8 *addr, const u8 *pmkid);
+
+	/**
+	 *
+	 * is_p2p_dfs_chan - DFS channel check
+	 *
+	 * To check if a channel is a DFS channel.
+	 */
+	bool (*is_p2p_dfs_chan)(void *ctx, int freq, u8 op_class, u8 chan);
 };
 
 
@@ -2130,12 +2137,12 @@ void p2p_group_deinit(struct p2p_group *group);
 /**
  * p2p_group_notif_assoc - Notification of P2P client association with GO
  * @group: P2P group context from p2p_group_init()
- * @addr: Interface address of the P2P client
+ * @sta: Pointer to sta info from P2P client
  * @ie: IEs from the (Re)association Request frame
  * @len: Length of the ie buffer in octets
  * Returns: 0 on success, -1 on failure
  */
-int p2p_group_notif_assoc(struct p2p_group *group, const u8 *addr,
+int p2p_group_notif_assoc(struct p2p_group *group, struct sta_info *sta,
 			  const u8 *ie, size_t len);
 
 /**
@@ -2792,8 +2799,6 @@ void p2p_process_usd_elems(struct p2p_data *p2p, const u8 *ies, u16 ies_len,
 			   const u8 *peer_addr, unsigned int freq);
 int p2p_get_dik_id(struct p2p_data *p2p, const u8 *peer);
 
-void p2p_set_pairing_setup(struct p2p_data *p2p, int pairing_setup);
-void p2p_set_pairing_cache(struct p2p_data *p2p, int pairing_cache);
 void p2p_set_bootstrapmethods(struct p2p_data *p2p, int bootstrap_methods);
 void p2p_set_pasn_type(struct p2p_data *p2p, u8 pasn_type);
 void p2p_set_comeback_after(struct p2p_data *p2p, int comeback_after);
@@ -2826,5 +2831,8 @@ void p2p_pasn_store_ptk(struct p2p_data *p2p, struct wpa_ptk *ptk);
 int p2p_pasn_get_ptk(struct p2p_data *p2p, const u8 **buf, size_t *buf_len);
 void p2p_usd_service_hash(struct p2p_data *p2p, const char *service_name);
 int p2p_get_dira_info(struct p2p_data *p2p, char *buf, size_t buflen);
+
+void p2p_update_dfs_ap_info(struct p2p_data *p2p, int freq,
+			    enum chan_width ap_ch_width, bool disconnect_evt);
 
 #endif /* P2P_H */

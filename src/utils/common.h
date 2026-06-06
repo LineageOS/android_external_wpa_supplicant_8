@@ -459,6 +459,12 @@ void perror(const char *s);
 #define BIT(x) (1U << (x))
 #endif
 
+#ifndef BIT_ULL
+#define BIT_ULL(x) (1ULL << (x))
+#endif
+
+#define BITS(src, mask, pos) ((src & mask) >> pos)
+
 #ifndef MIN
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #endif
@@ -597,6 +603,7 @@ void int_array_sort_unique(int *a);
 void int_array_add_unique(int **res, int a);
 bool int_array_includes(const int *arr, int val);
 bool int_array_equal(const int *a, const int *b);
+int * int_array_dup(const int *a);
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 
@@ -626,7 +633,7 @@ char * get_param(const char *cmd, const char *param);
 /* Iterate all links, or, if no link is defined, iterate given index */
 #define for_each_link_default(_links, _i, _def_idx)	\
 	for ((_i) = (_links) ? 0 : (_def_idx);		\
-	     (_i) < MAX_NUM_MLD_LINKS ||		\
+	     ((_links) && (_i) < MAX_NUM_MLD_LINKS) ||	\
 		     (!(_links) && (_i) == (_def_idx));	\
 	     (_i)++)					\
 		if (!(_links) || (_links) & BIT(_i))

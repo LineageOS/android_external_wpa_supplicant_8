@@ -28,7 +28,7 @@
 #include "../autoscan.h"
 #include "../ap.h"
 #include "../interworking.h"
-#include "../nan_usd.h"
+#include "../nan_supplicant.h"
 #include "dbus_new_helpers.h"
 #include "dbus_new.h"
 #include "dbus_new_handlers.h"
@@ -282,22 +282,23 @@ dbus_bool_t set_network_properties(struct wpa_supplicant *wpa_s,
 		if (ret == 1)
 			goto skip_update;
 
-#ifdef CONFIG_BGSCAN
-		if (os_strcmp(entry.key, "bgscan") == 0) {
-			/*
-			 * Reset the bgscan parameters for the current network
-			 * and continue. There's no need to flush caches for
-			 * bgscan parameter changes.
-			 */
-			if (wpa_s->current_ssid == ssid &&
-			    wpa_s->wpa_state == WPA_COMPLETED)
-				wpa_supplicant_reset_bgscan(wpa_s);
-			os_free(value);
-			value = NULL;
-			wpa_dbus_dict_entry_clear(&entry);
-			continue;
+
+		if (wpa_s->conf->bgscan_enabled) {
+			if (os_strcmp(entry.key, "bgscan") == 0) {
+				/*
+				 * Reset the bgscan parameters for the current network
+				 * and continue. There's no need to flush caches for
+				 * bgscan parameter changes.
+				 */
+				if (wpa_s->current_ssid == ssid &&
+				    wpa_s->wpa_state == WPA_COMPLETED)
+						wpa_supplicant_reset_bgscan(wpa_s);
+				os_free(value);
+				value = NULL;
+				wpa_dbus_dict_entry_clear(&entry);
+				continue;
+			}
 		}
-#endif /* CONFIG_BGSCAN */
 
 		if (os_strcmp(entry.key, "bssid") != 0 &&
 		    os_strcmp(entry.key, "priority") != 0)
@@ -4672,7 +4673,7 @@ dbus_bool_t wpas_dbus_setter_iface_global(
 		return FALSE;
 	}
 
-	ret = wpa_config_process_global(wpa_s->conf, buf, -1);
+	ret = wpa_config_process_global(wpa_s->conf, buf, -1, false);
 	if (ret < 0) {
 		dbus_set_error(error, DBUS_ERROR_INVALID_ARGS,
 			       "Failed to set interface property %s",
@@ -6593,15 +6594,15 @@ DBusMessage * wpas_dbus_handler_nan_publish(DBusMessage *message,
 			reply = wpas_dbus_error_invalid_args(message,
 							     entry.key);
 			wpa_dbus_dict_entry_clear(&entry);
-			goto fail;
+			goto out;
 		}
 	}
 
 	if (!srv_name)
 		goto fail;
 
-	publish_id = wpas_nan_usd_publish(wpa_s, srv_name, srv_proto_type, ssi,
-					  &params, p2p);
+	publish_id = wpas_nan_publish(wpa_s, srv_name, srv_proto_type, ssi,
+				      &params, p2p);
 	if (publish_id < 0) {
 		reply = wpas_dbus_error_unknown_error(
 			message, "error publishing NAN USD");
@@ -6738,6 +6739,39 @@ fail:
 
 
 /*
+ * wpas_dbus_handler_nan_publish_stop_listen - Stop listen for a NAN publish
+ * @message: Pointer to incoming dbus message
+ * @wpa_s: wpa_supplicant structure for a network interface
+ * Returns: NULL indicating success or DBus error message on failure
+ *
+ * Handler function for "NANPublishStopListen" method call of network interface.
+ */
+DBusMessage *
+wpas_dbus_handler_nan_publish_stop_listen(DBusMessage *message,
+					  struct wpa_supplicant *wpa_s)
+{
+	dbus_uint32_t publish_id;
+
+	if (!wpa_s->nan_de)
+		return NULL;
+
+	if (!dbus_message_get_args(message, NULL,
+				   DBUS_TYPE_UINT32, &publish_id,
+				   DBUS_TYPE_INVALID)) {
+		wpa_printf(MSG_DEBUG,
+			   "dbus: NANPublishStopListen failed to get args");
+		return wpas_dbus_error_invalid_args(message, NULL);
+	}
+
+	wpa_printf(MSG_DEBUG, "dbus: NANPublishStopListen: id=%u", publish_id);
+	if (wpas_nan_usd_publish_stop_listen(wpa_s, publish_id) < 0)
+		return wpas_dbus_error_unknown_error(
+			message, "error stopping listen");
+	return NULL;
+}
+
+
+/*
  * wpas_dbus_handler_nan_subscribe - Send out NAN USD subscribe messages
  * @message: Pointer to incoming dbus message
  * @wpa_s: wpa_supplicant structure for a network interface
@@ -6829,15 +6863,15 @@ DBusMessage * wpas_dbus_handler_nan_subscribe(DBusMessage *message,
 			reply = wpas_dbus_error_invalid_args(message,
 							     entry.key);
 			wpa_dbus_dict_entry_clear(&entry);
-			goto fail;
+			goto out;
 		}
 	}
 
 	if (!srv_name)
 		goto fail;
 
-	subscribe_id = wpas_nan_usd_subscribe(wpa_s, srv_name, srv_proto_type,
-					      ssi, &params, p2p);
+	subscribe_id = wpas_nan_subscribe(wpa_s, srv_name, srv_proto_type,
+					  ssi, &params, p2p);
 	if (subscribe_id < 0) {
 		reply = wpas_dbus_error_unknown_error(
 			message, "error subscribing NAN USD");
@@ -6889,6 +6923,41 @@ wpas_dbus_handler_nan_cancel_subscribe(DBusMessage *message,
 
 	wpa_printf(MSG_DEBUG, "dbus: NANCancelSubscribe: id=%u", subscribe_id);
 	nan_de_cancel_subscribe(wpa_s->nan_de, subscribe_id);
+	return NULL;
+}
+
+
+/*
+ * wpas_dbus_handler_nan_subscribe_stop_listen - Stop listen for a NAN subscription
+ * @message: Pointer to incoming dbus message
+ * @wpa_s: wpa_supplicant structure for a network interface
+ * Returns: NULL indicating success or DBus error message on failure
+ *
+ * Handler function for "NANSubscribeStopListen" method call of network
+ * interface.
+ */
+DBusMessage *
+wpas_dbus_handler_nan_subscribe_stop_listen(DBusMessage *message,
+					    struct wpa_supplicant *wpa_s)
+{
+	dbus_uint32_t subscribe_id;
+
+	if (!wpa_s->nan_de)
+		return NULL;
+
+	if (!dbus_message_get_args(message, NULL,
+				   DBUS_TYPE_UINT32, &subscribe_id,
+				   DBUS_TYPE_INVALID)) {
+		wpa_printf(MSG_DEBUG,
+			   "dbus: NANSubscribeStopListen failed to get args");
+		return wpas_dbus_error_invalid_args(message, NULL);
+	}
+
+	wpa_printf(MSG_DEBUG, "dbus: NANSubscribeStopListen: id=%u",
+		   subscribe_id);
+	if (wpas_nan_usd_subscribe_stop_listen(wpa_s, subscribe_id) < 0)
+		return wpas_dbus_error_unknown_error(
+			message, "error stopping listen");
 	return NULL;
 }
 
@@ -6959,15 +7028,15 @@ DBusMessage * wpas_dbus_handler_nan_transmit(DBusMessage *message,
 			reply = wpas_dbus_error_invalid_args(message,
 							     entry.key);
 			wpa_dbus_dict_entry_clear(&entry);
-			goto fail;
+			goto out;
 		}
 	}
 
 	if (handle < 0 || req_instance_id < 0 || !peer_addr_set || !ssi)
 		goto fail;
 
-	if (wpas_nan_usd_transmit(wpa_s, handle, ssi, NULL, peer_addr,
-				  req_instance_id) < 0)
+	if (wpas_nan_transmit(wpa_s, handle, ssi, NULL, peer_addr,
+			      req_instance_id, NULL) < 0)
 		reply = wpas_dbus_error_unknown_error(
 			message, "failed to transmit follow-up");
 out:
