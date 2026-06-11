@@ -18,8 +18,8 @@
 #include "common/qca-vendor.h"
 #include "common/qca-vendor-attr.h"
 #include "common/brcm_vendor.h"
+#include "common/unisoc_vendor.h"
 #include "driver_nl80211.h"
-
 
 static int protocol_feature_handler(struct nl_msg *msg, void *arg)
 {
@@ -1551,6 +1551,13 @@ static int wiphy_info_handler(struct nl_msg *msg, void *arg)
 					break;
 				}
 #endif /* CONFIG_DRIVER_NL80211_BRCM || CONFIG_DRIVER_NL80211_SYNA */
+#ifdef CONFIG_DRIVER_NL80211_UNISOC
+			} else if (vinfo->vendor_id == OUI_UNISOC) {
+				if (!drv->chip_vendor_id) {
+					wpa_printf(MSG_DEBUG, "nl80211: Set Unisoc chip vendor id");
+					drv->chip_vendor_id = vinfo->vendor_id;
+				}
+#endif /* CONFIG_DRIVER_NL80211_UNISOC */
 			} else if (vinfo->vendor_id == OUI_INTEL) {
 				if (!drv->chip_vendor_id) {
 					wpa_printf(MSG_DEBUG, "nl80211: Set Intel chip vendor id");
