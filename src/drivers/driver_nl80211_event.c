@@ -16,9 +16,13 @@
 #include "common/qca-vendor.h"
 #include "common/qca-vendor-attr.h"
 #include "common/brcm_vendor.h"
+#include "common/unisoc_vendor.h"
 #include "common/ieee802_11_defs.h"
 #include "common/ieee802_11_common.h"
 #include "driver_nl80211.h"
+#ifdef CONFIG_DRIVER_NL80211_UNISOC
+#include "driver_nl80211_unisoc.h"
+#endif /* CONFIG_DRIVER_NL80211_UNISOC */
 
 
 static void
@@ -3782,6 +3786,23 @@ static void nl80211_vendor_event_brcm(struct wpa_driver_nl80211_data *drv,
 #endif /* CONFIG_DRIVER_NL80211_BRCM || CONFIG_DRIVER_NL80211_SYNA */
 
 
+#ifdef CONFIG_DRIVER_NL80211_UNISOC
+static void nl80211_vendor_event_unisoc(struct i802_bss *bss,
+				      u32 subcmd, u8 *data, size_t len)
+{
+	wpa_printf(MSG_DEBUG, "nl80211: UNISOC vendor event %u", subcmd);
+	switch (subcmd) {
+	case UNISOC_NL80211_VENDOR_SUBCMD_DO_ACS:
+		unisoc_nl80211_acs_select_ch(bss, data, len);
+		break;
+	default:
+		wpa_printf(MSG_DEBUG, "%s: Ignore unsupported UNISOC vendor event %u",
+			   __func__, subcmd);
+	}
+}
+#endif /* CONFIG_DRIVER_NL80211_UNISOC */
+
+
 static void nl80211_vendor_event(struct i802_bss *bss, struct nlattr **tb)
 {
 	u32 vendor_id, subcmd, wiphy = 0;
@@ -3837,6 +3858,11 @@ static void nl80211_vendor_event(struct i802_bss *bss, struct nlattr **tb)
 		nl80211_vendor_event_brcm(drv, subcmd, data, len);
 		break;
 #endif /* CONFIG_DRIVER_NL80211_BRCM || CONFIG_DRIVER_NL80211_SYNA */
+#ifdef CONFIG_DRIVER_NL80211_UNISOC
+	case OUI_UNISOC:
+		nl80211_vendor_event_unisoc(bss, subcmd, data, len);
+		break;
+#endif /* CONFIG_DRIVER_NL80211_UNISOC */
 	default:
 		wpa_printf(MSG_DEBUG, "nl80211: Ignore unsupported vendor event");
 		break;

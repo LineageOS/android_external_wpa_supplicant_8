@@ -1557,6 +1557,18 @@ static int wiphy_info_handler(struct nl_msg *msg, void *arg)
 					wpa_printf(MSG_DEBUG, "nl80211: Set Unisoc chip vendor id");
 					drv->chip_vendor_id = vinfo->vendor_id;
 				}
+				switch (vinfo->subcmd) {
+				case UNISOC_NL80211_VENDOR_SUBCMD_DO_ACS:
+					drv->capa.flags |= WPA_DRIVER_FLAGS_ACS_OFFLOAD;
+					drv->capa.flags |= WPA_DRIVER_FLAGS_SUPPORT_HW_MODE_ANY;
+					drv->unisoc_do_acs = 1;
+					break;
+				case UNISOC_NL80211_VENDOR_SUBCMD_GET_PREFERRED_FREQ_LIST:
+					drv->get_pref_freq_list = 1;
+					break;
+				default:
+					break;
+				}
 #endif /* CONFIG_DRIVER_NL80211_UNISOC */
 			} else if (vinfo->vendor_id == OUI_INTEL) {
 				if (!drv->chip_vendor_id) {

@@ -30,6 +30,7 @@
 #include "notify.h"
 #include "wpas_kay.h"
 #include "brcm_vendor.h"
+#include "unisoc_vendor.h"
 
 
 #ifndef CONFIG_NO_CONFIG_BLOBS
@@ -1439,16 +1440,18 @@ void wpas_transition_disable(struct wpa_supplicant *wpa_s, u8 bitmap)
 		changed = 1;
 	}
 
-#if defined(CONFIG_DRIVER_NL80211_BRCM) || defined(CONFIG_DRIVER_NL80211_SYNA)
+#if defined(CONFIG_DRIVER_NL80211_BRCM) || defined(CONFIG_DRIVER_NL80211_SYNA) \
+	|| defined(CONFIG_DRIVER_NL80211_UNISOC)
 	/* driver call for transition disable */
-	if (wpas_drv_get_chip_vendor_id(wpa_s) == OUI_BRCM) {
+	if (wpas_drv_get_chip_vendor_id(wpa_s) == OUI_BRCM ||
+		wpas_drv_get_chip_vendor_id(wpa_s) == OUI_UNISOC) {
 		struct wpa_driver_associate_params params;
 
 		os_memset(&params, 0, sizeof(params));
 		params.td_policy = bitmap;
 		wpa_drv_update_connect_params(wpa_s, &params, WPA_DRV_UPDATE_TD_POLICY);
 	}
-#endif /* CONFIG_DRIVER_NL80211_BRCM || CONFIG_DRIVER_NL80211_SYNA */
+#endif /* CONFIG_DRIVER_NL80211_BRCM || CONFIG_DRIVER_NL80211_SYNA || CONFIG_DRIVER_NL80211_UNISOC */
 
 	wpas_notify_transition_disable(wpa_s, ssid, bitmap);
 
