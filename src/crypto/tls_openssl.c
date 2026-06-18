@@ -209,6 +209,7 @@ static tls_get_certificate_cb certificate_callback_global = NULL;
 static tls_openssl_failure_cb openssl_failure_callback_global = NULL;
 
 #ifdef ANDROID
+#ifndef CONFIG_NO_ANDROID_KEYSTORE
 #include <openssl/pem.h>
 
 #include <log/log.h>
@@ -317,6 +318,7 @@ static int tls_add_ca_from_keystore_encoded(X509_STORE *ctx,
 	return rc;
 }
 
+#endif /* !CONFIG_NO_ANDROID_KEYSTORE */
 #endif /* ANDROID */
 
 
@@ -1450,15 +1452,15 @@ static int tls_is_pin_error(unsigned int err)
 
 
 // Imported from system/security/keystore-engine
-#if defined(ANDROID)
+#if defined(ANDROID) && !defined(CONFIG_NO_ANDROID_KEYSTORE)
 EVP_PKEY * EVP_PKEY_from_keystore(const char *key_id);
-#endif /* ANDROID */
+#endif /* ANDROID && !CONFIG_NO_ANDROID_KEYSTORE */
 
 static int tls_engine_init(struct tls_connection *conn, const char *engine_id,
 			   const char *pin, const char *key_id,
 			   const char *cert_id, const char *ca_cert_id)
 {
-#if defined(ANDROID) && defined(OPENSSL_IS_BORINGSSL)
+#if defined(ANDROID) && defined(OPENSSL_IS_BORINGSSL) && !defined(CONFIG_NO_ANDROID_KEYSTORE)
 #if !defined(OPENSSL_NO_ENGINE)
 #error "This code depends on OPENSSL_NO_ENGINE being defined by BoringSSL."
 #endif
@@ -2521,7 +2523,7 @@ static void openssl_tls_fail_event(struct tls_connection *conn,
 	struct wpabuf *cert = NULL;
 	struct tls_context *context = conn->context;
 
-#ifdef ANDROID
+#if defined(ANDROID) && !defined(CONFIG_NO_ANDROID_KEYSTORE)
 	log_cert_validation_failure(err_str);
 #endif
 
@@ -3183,6 +3185,7 @@ static int tls_connection_ca_cert(struct tls_data *data,
 	}
 
 #ifdef ANDROID
+#ifndef CONFIG_NO_ANDROID_KEYSTORE
 	/* Single alias */
 	if (ca_cert && os_strncmp(ANDROID_KEYSTORE_PREFIX, ca_cert,
 					ANDROID_KEYSTORE_PREFIX_LEN) == 0) {
@@ -3223,6 +3226,7 @@ static int tls_connection_ca_cert(struct tls_data *data,
 		SSL_set_verify(conn->ssl, SSL_VERIFY_PEER, tls_verify_cb);
 		return 0;
 	}
+#endif /* !CONFIG_NO_ANDROID_KEYSTORE */
 #endif /* ANDROID */
 
 #ifdef CONFIG_NATIVE_WINDOWS
@@ -3773,6 +3777,7 @@ static int tls_connection_client_cert(struct tls_connection *conn,
 		return -1;
 
 #ifdef ANDROID
+#ifndef CONFIG_NO_ANDROID_KEYSTORE
 	if (os_strncmp(ANDROID_KEYSTORE_PREFIX, client_cert,
 			ANDROID_KEYSTORE_PREFIX_LEN) == 0) {
 		BIO *bio = BIO_from_keystore(&client_cert[ANDROID_KEYSTORE_PREFIX_LEN], conn);
@@ -3803,6 +3808,7 @@ static int tls_connection_client_cert(struct tls_connection *conn,
 		BIO_free(bio);
 		return 0;
 	}
+#endif /* !CONFIG_NO_ANDROID_KEYSTORE */
 #endif /* ANDROID */
 
 #ifndef OPENSSL_NO_STDIO
