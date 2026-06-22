@@ -2528,14 +2528,12 @@ wpa_driver_nl80211_drv_init_rfkill(struct wpa_driver_nl80211_data *drv)
 
 static void nl80211_set_vendor_ops(struct wpa_driver_nl80211_data *drv)
 {
-	extern const struct wpa_driver_nl80211_vendor_ops brcm_vendor_ops, intel_vendor_ops, qca_vendor_ops;
+	extern const struct wpa_driver_nl80211_vendor_ops brcm_vendor_ops, intel_vendor_ops;
 
 	if (drv->chip_vendor_id == OUI_BRCM) {
 		drv->vendor_ops = &brcm_vendor_ops;
 	} else if (drv->chip_vendor_id == OUI_INTEL) {
 		drv->vendor_ops = &intel_vendor_ops;
-	} else if (drv->chip_vendor_id == OUI_QCA) {
-		drv->vendor_ops = &qca_vendor_ops;
 	} else {
 		drv->vendor_ops = NULL;
 	}
