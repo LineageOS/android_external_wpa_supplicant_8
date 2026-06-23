@@ -238,7 +238,6 @@ static void nan_bootstrap_handle_rx_request(struct nan_data *nan,
 		if (dialog_token != peer->bootstrap.dialog_token) {
 			wpa_printf(MSG_DEBUG,
 				   "NAN: Bootstrap: Invalid dialog token. Ignore");
-			return;
 		}
 
 		if (handle != peer->bootstrap.handle ||
@@ -507,7 +506,6 @@ bool nan_bootstrap_handle_rx(struct nan_data *nan, const u8 *peer_nmi,
 	if (dialog_token != peer->bootstrap.dialog_token) {
 		wpa_printf(MSG_DEBUG,
 			   "NAN: Bootstrap: Response with invalid dialog token. Ignore");
-		return false;
 	}
 
 	if (handle != peer->bootstrap.handle ||
