@@ -1057,29 +1057,30 @@ static int wpas_nan_pasn_auth_status_cb(void *ctx, const u8 *peer_addr,
 	enum wpa_alg alg;
 	u8 seq[6];
 
-	wpas_notify_nan_pairing_status(wpa_s, peer_addr, akmp, cipher,
-				       status, nd_pmk);
-
-	if (status != WLAN_STATUS_SUCCESS)
+	if (status != WLAN_STATUS_SUCCESS) {
+		wpas_notify_nan_pairing_status(wpa_s, peer_addr, akmp, cipher, status, nd_pmk);
 		return 0;
+	}
 
 	if (!ptk) {
 		wpa_printf(MSG_DEBUG,
-			   "NAN: No PTK provided after pairing with peer "
-			   MACSTR, MAC2STR(peer_addr));
+		           "NAN: No PTK provided after pairing with peer "
+		MACSTR, MAC2STR(peer_addr));
+		wpas_notify_nan_pairing_status(wpa_s, peer_addr, akmp, cipher, WLAN_STATUS_UNSPECIFIED_FAILURE, nd_pmk);
 		return -1;
 	}
 
 	alg = cipher == WPA_CIPHER_CCMP ? WPA_ALG_CCMP : WPA_ALG_GCMP_256;
 	os_memset(seq, 0, sizeof(seq));
 	if (wpa_drv_set_key(wpa_s, -1, alg, peer_addr, 0, 1, seq, sizeof(seq),
-			    ptk->tk, ptk->tk_len, KEY_FLAG_PAIRWISE_RX_TX)) {
+						ptk->tk, ptk->tk_len, KEY_FLAG_PAIRWISE_RX_TX)) {
 		wpa_printf(MSG_INFO,
-			   "NAN: Failed to install NM-TK for peer " MACSTR,
-			   MAC2STR(peer_addr));
+				   "NAN: Failed to install NM-TK for peer " MACSTR,
+				MAC2STR(peer_addr));
+		wpas_notify_nan_pairing_status(wpa_s, peer_addr, akmp, cipher, WLAN_STATUS_UNSPECIFIED_FAILURE, nd_pmk);
 		return -1;
 	}
-
+	wpas_notify_nan_pairing_status(wpa_s, peer_addr, akmp, cipher, status, nd_pmk);
 	return 0;
 }
 
@@ -1412,7 +1413,8 @@ int wpas_nan_init(struct wpa_supplicant *wpa_s)
 		nan.pairing_cfg.npk_caching = true;
 		nan.pairing_cfg.pairing_verification = true;
 		nan.pairing_cfg.cipher_suites = NAN_PAIRING_PASN_128 |
-			NAN_PAIRING_PASN_256;
+						NAN_PAIRING_PASN_256;
+		nan.security_capab = NAN_CS_INFO_CAPA_GTK_SUPP_ALL << NAN_CS_INFO_CAPA_GTK_SUPP_POS;
 #endif /* CONFIG_PASN */
 
 		wpa_printf(MSG_DEBUG, "NAN: NDP support enabled");

@@ -772,6 +772,8 @@ static int nan_send_nik(struct nan_data *nan_data, struct nan_peer *peer)
 	int ret;
 	struct wpabuf *encrypted_key_data = NULL;
 	size_t skda_len;
+	u8 *mic;
+	size_t mic_len = 16;
 
 	if (!nan_data->cfg->pairing_cfg.npk_caching) {
 		wpa_printf(MSG_DEBUG,
@@ -813,8 +815,8 @@ static int nan_send_nik(struct nan_data *nan_data, struct nan_peer *peer)
 	}
 
 	skda_len = sizeof(struct nan_shared_key) +
-		sizeof(struct wpa_eapol_key) + 2 +
-		wpabuf_len(encrypted_key_data);
+		   sizeof(struct wpa_eapol_key) + 2 + mic_len +
+		   wpabuf_len(encrypted_key_data);
 
 	skda = wpabuf_alloc(NAN_ATTR_HDR_LEN + skda_len);
 	if (!skda) {
@@ -831,16 +833,23 @@ static int nan_send_nik(struct nan_data *nan_data, struct nan_peer *peer)
 	key_desc = wpabuf_put(skda, sizeof(*key_desc));
 	os_memset(key_desc, 0, sizeof(*key_desc));
 
+	mic = wpabuf_put(skda, mic_len);
+	os_memset(mic, 0, mic_len);
+
 	key_desc->type = NAN_KEY_DESC;
 	info = WPA_KEY_INFO_TYPE_AKM_DEFINED | WPA_KEY_INFO_KEY_TYPE |
-		WPA_KEY_INFO_ACK | WPA_KEY_INFO_ENCR_KEY_DATA;
+		WPA_KEY_INFO_ACK | WPA_KEY_INFO_ENCR_KEY_DATA |
+		WPA_KEY_INFO_INSTALL | WPA_KEY_INFO_MIC;
 	WPA_PUT_BE16(key_desc->key_info, info);
-
-	key_len = wpa_cipher_key_len(peer->pairing.pasn->cipher);
-	WPA_PUT_BE16(key_desc->key_length, key_len);
+	WPA_PUT_BE16(key_desc->key_length, 0);
 
 	wpabuf_put_be16(skda, wpabuf_len(encrypted_key_data));
 	wpabuf_put_buf(skda, encrypted_key_data);
+
+	wpa_eapol_key_mic(peer->pairing.pasn->ptk.kck, peer->pairing.pasn->ptk.kck_len,
+	                  peer->pairing.pasn->akmp, peer->pairing.pasn->hash_alg,
+	                  WPA_KEY_INFO_TYPE_AKM_DEFINED, wpabuf_head(skda),
+	                  skda_len, mic);
 
 	ret = nan_data->cfg->transmit_followup(nan_data->cfg->cb_ctx,
 					       peer->nmi_addr, skda,
@@ -1239,27 +1248,29 @@ int nan_pairing_auth_rx(struct nan_data *nan_data,
 		return -1;
 	}
 
-	buf = get_vendor_ie(mgmt->u.auth.variable,
-			    len - offsetof(struct ieee80211_mgmt,
-					   u.auth.variable),
-			    NAN_IE_VENDOR_TYPE);
-	if (!buf)
-		return -1;
+	if (auth_transaction != WLAN_AUTH_TR_SEQ_PASN_AUTH3) {
+		buf = get_vendor_ie(mgmt->u.auth.variable,
+		                    len - offsetof(
+		struct ieee80211_mgmt,
+		u.auth.variable),
+		NAN_IE_VENDOR_TYPE);
+		if (!buf)
+			return -1;
+		nan_ie = ieee802_11_defrag(buf + 2, buf[1], false);
+		if (!nan_ie) {
+			wpa_printf(MSG_DEBUG,
+			           "NAN: Pairing: No NAN IE in PASN authentication frame");
+			return -1;
+		}
+		ret = nan_add_peer(nan_data, mgmt->sa, wpabuf_head_u8(nan_ie) + 4,
+		                   wpabuf_len(nan_ie) - 4);
+		wpabuf_free(nan_ie);
+		if (ret) {
+			wpa_printf(MSG_DEBUG,
+			           "NAN: Pairing: Failed to add peer from PASN");
 
-	nan_ie = ieee802_11_defrag(buf + 2, buf[1], false);
-	if (!nan_ie) {
-		wpa_printf(MSG_DEBUG,
-			   "NAN: Pairing: No NAN element in PASN Authentication frame");
-		return -1;
-	}
-
-	ret = nan_add_peer(nan_data, mgmt->sa, wpabuf_head_u8(nan_ie) + 4,
-			   wpabuf_len(nan_ie) - 4);
-	wpabuf_free(nan_ie);
-	if (ret) {
-		wpa_printf(MSG_DEBUG,
-			   "NAN: Pairing: Failed to add peer from PASN");
-		return -1;
+			return -1;
+		}
 	}
 
 	peer = nan_get_peer(nan_data, mgmt->sa);
@@ -1377,6 +1388,7 @@ bool nan_pairing_followup_rx(struct nan_data *nan_data, const u8 *peer_addr,
 	u16 key_data_len, key_info;
 	bool ret = false;
 	u16 lifetime_bitmap;
+	size_t mic_len = 16;
 
 	peer = nan_get_peer(nan_data, peer_addr);
 	if (!peer) {
@@ -1419,10 +1431,10 @@ bool nan_pairing_followup_rx(struct nan_data *nan_data, const u8 *peer_addr,
 		return false;
 	}
 
-	pos = shared_key_descr->key + sizeof(*key_desc);
+	pos = shared_key_descr->key + sizeof(*key_desc) + mic_len;
 	key_data_len = WPA_GET_BE16(pos);
 
-	if (attr_len < sizeof(*shared_key_descr) + sizeof(*key_desc) + 2 +
+	if (attr_len < sizeof(*shared_key_descr) + sizeof(*key_desc) + 2 + mic_len +
 	    key_data_len) {
 		wpa_printf(MSG_DEBUG,
 			   "NAN: Pairing: Follow-up frame too short for Key Data field");
@@ -1488,6 +1500,8 @@ bool nan_pairing_followup_rx(struct nan_data *nan_data, const u8 *peer_addr,
 		nan_send_nik(nan_data, peer);
 
 	ret = true;
+	wpabuf_free(key_data);
+	return ret;
 fail:
 	nan_pairing_deinit_peer(peer);
 	wpabuf_free(key_data);
