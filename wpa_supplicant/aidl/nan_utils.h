@@ -12,6 +12,8 @@
 #include "misc_utils.h"
 #include "nan_supplicant.h"
 #include "src/common/nan_de.h"
+#include <memory>
+#include <vector>
 #include <aidl/android/system/wifi/mainline_supplicant/NanPublishRequest.h>
 #include <aidl/android/system/wifi/mainline_supplicant/NanSubscribeRequest.h>
 #include <aidl/android/system/wifi/mainline_supplicant/NanDiscoveryCommonConfig.h>
@@ -127,6 +129,42 @@ inline struct nan_publish_params convertAidlNanPublishConfigToInternal(
 	params.sync = true;
 	params.close_proximity = in_msg.baseConfig.useRssiThreshold;
 
+	params.security_capab = NAN_CS_INFO_CAPA_GTK_SUPP_ALL << NAN_CS_INFO_CAPA_GTK_SUPP_POS;
+	params.security_required =
+		in_msg.baseConfig.securityConfig.securityType != NanDataPathSecurityConfig::NanDataPathSecurityType::OPEN;
+	params.gtk_required =
+		in_msg.baseConfig.securityConfig.requiresEnhancedFrameProtection;
+
+	std::vector<int> cipher_list;
+	uint16_t cipher = static_cast<uint16_t>(in_msg.baseConfig.securityConfig.cipherType);
+	if (cipher & static_cast<uint16_t>(NanCipherSuiteType::SHARED_KEY_128_MASK)) {
+		cipher_list.push_back(NAN_CS_SK_CCM_128);
+	}
+	if (cipher & static_cast<uint16_t>(NanCipherSuiteType::SHARED_KEY_256_MASK)) {
+		cipher_list.push_back(NAN_CS_SK_GCM_256);
+	}
+	if (cipher & static_cast<uint16_t>(NanCipherSuiteType::PUBLIC_KEY_2WDH_128_MASK)) {
+		cipher_list.push_back(NAN_CS_PK_2WDH_128);
+	}
+	if (cipher & static_cast<uint16_t>(NanCipherSuiteType::PUBLIC_KEY_2WDH_256_MASK)) {
+		cipher_list.push_back(NAN_CS_PK_2WDH_256);
+	}
+	if (cipher & static_cast<uint16_t>(NanCipherSuiteType::PUBLIC_KEY_PASN_128_MASK)) {
+		cipher_list.push_back(NAN_CS_PK_PASN_128);
+	}
+	if (cipher & static_cast<uint16_t>(NanCipherSuiteType::PUBLIC_KEY_PASN_256_MASK)) {
+		cipher_list.push_back(NAN_CS_PK_PASN_256);
+	}
+	if (in_msg.baseConfig.securityConfig.requiresEnhancedFrameProtection) {
+		cipher_list.push_back(NAN_CS_GTK_CCMP_128);
+	}
+	if (!cipher_list.empty()) {
+		cipher_list.push_back(0); // 0-terminate
+		int* cipher_array = new int[cipher_list.size()];
+		std::copy(cipher_list.begin(), cipher_list.end(), cipher_array);
+		params.cipher_suites_list = cipher_array;
+	}
+
 	return params;
 }
 
@@ -213,7 +251,7 @@ inline int convertNanCipherSuiteTypeToSupplicantCipherSuiteType(
 	/* NCS-SK-128 (using a PSK/Passphrase) */
 	if (cipher & static_cast<uint16_t>(NanCipherSuiteType::SHARED_KEY_128_MASK))
 		return NAN_CS_SK_CCM_128;
-	
+
 	/* Group key */
 	if (cipher & static_cast<uint16_t>(NanCipherSuiteType::GROUP_KEY_GCMP_256_MASK))
 		return NAN_CS_GTK_GCMP_256;
