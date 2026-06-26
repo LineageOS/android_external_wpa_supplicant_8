@@ -15,6 +15,7 @@
 #include "nan_utils.h"
 #include "src/common/nan_de.h"
 #include "src/common/nan_defs.h"
+#include "src/nan/nan_i.h"
 
 #include <iomanip>
 #include <sstream>
@@ -1295,7 +1296,7 @@ static int appendSecurityConfigToCmd(
 			nan_status.status = NanStatusCode::INTERNAL_FAILURE;
 		}
 		aidl_manager->notifyNanInitiateDataPathResponse(ifname, cmdId,
-			nan_status, msg.peerId);
+			nan_status, wpa_s->nan->ndp_id_counter);
 	});
 	return ndk::ScopedAStatus::ok();
 }
