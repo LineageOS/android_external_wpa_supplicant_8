@@ -32,6 +32,7 @@ namespace {
 
 constexpr uint8_t kNanClusterJoined = 0;
 constexpr uint8_t kNanClusterStarted = 1;
+constexpr uint8_t kNanDiscoveryMacAddressChanged = 2;
 constexpr uint8_t kWfdDeviceInfoLen = 6;
 constexpr uint8_t kWfdR2DeviceInfoLen = 2;
 // GSM-AUTH:<RAND1>:<RAND2>[:<RAND3>]
@@ -3905,8 +3906,10 @@ void AidlManager::notifyNanClusterEvent(
 	cluster_event_info.addr = macAddrToArray(peer_addr);
 	if (new_cluster == kNanClusterStarted) {
 		cluster_event_info.eventType = NanClusterEventType::STARTED_CLUSTER;
-	} else if (new_cluster == kNanClusterJoined){
+	} else if (new_cluster == kNanClusterJoined) {
 		cluster_event_info.eventType = NanClusterEventType::JOINED_CLUSTER;
+	} else if (new_cluster == kNanDiscoveryMacAddressChanged) {
+		cluster_event_info.eventType = NanClusterEventType::DISCOVERY_MAC_ADDRESS_CHANGED;
 	} else {
 		return;
 	}
