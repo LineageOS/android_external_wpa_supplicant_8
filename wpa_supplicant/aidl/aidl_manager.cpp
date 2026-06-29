@@ -30,9 +30,6 @@ extern "C" {
 
 namespace {
 
-constexpr uint8_t kNanClusterJoined = 0;
-constexpr uint8_t kNanClusterStarted = 1;
-constexpr uint8_t kNanDiscoveryMacAddressChanged = 2;
 constexpr uint8_t kWfdDeviceInfoLen = 6;
 constexpr uint8_t kWfdR2DeviceInfoLen = 2;
 // GSM-AUTH:<RAND1>:<RAND2>[:<RAND3>]
