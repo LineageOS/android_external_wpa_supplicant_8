@@ -482,7 +482,16 @@ Supplicant::addP2pInterfaceInternal(const std::string& name)
 	}
 	// The supplicant core creates a corresponding aidl object via
 	// AidlManager when |wpa_supplicant_add_iface| is called.
-	return getP2pInterfaceInternal(name);
+	auto res = getP2pInterfaceInternal(name);
+	if (!res.second.isOk()) {
+		struct wpa_supplicant* wpa_s =
+			wpa_supplicant_get_iface(wpa_global_, name.c_str());
+		if (wpa_s && ((wpa_s == wpa_s->parent && wpa_s->global->p2p_init_wpa_s == wpa_s) ||
+			(wpa_s == wpa_s->p2pdev && wpa_s->p2p_mgmt))) {
+			wpa_supplicant_remove_iface(wpa_global_, wpa_s, 0);
+		}
+	}
+	return res;
 }
 
 std::pair<std::shared_ptr<ISupplicantStaIface>, ndk::ScopedAStatus>
