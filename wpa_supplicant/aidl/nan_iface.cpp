@@ -35,6 +35,8 @@ using aidl::android::system::wifi::mainline_supplicant::nan_utils::convertAidlNa
 using aidl::android::system::wifi::mainline_supplicant::nan_utils::convertIntegerToRttBw;
 using aidl::android::system::wifi::mainline_supplicant::nan_utils::convertNanCipherSuiteTypeToSupplicantCipherSuiteType;
 using aidl::android::system::wifi::mainline_supplicant::nan_utils::convertNanPairingSecurityTypeToInteger;
+using aidl::android::system::wifi::mainline_supplicant::NanCapabilities;
+using aidl::android::system::wifi::mainline_supplicant::NanStatus;
 using NanPairingConfig = aidl::android::system::wifi::mainline_supplicant::NanPairingConfig;
 using NanStatusCode = aidl::android::system::wifi::mainline_supplicant::NanStatus::NanStatusCode;
 using NanPairingSecurityType =
