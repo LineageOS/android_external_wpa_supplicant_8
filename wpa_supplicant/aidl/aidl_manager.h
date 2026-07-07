@@ -50,6 +50,10 @@ namespace hardware {
 namespace wifi {
 namespace supplicant {
 
+constexpr uint8_t kNanClusterJoined = 0;
+constexpr uint8_t kNanClusterStarted = 1;
+constexpr uint8_t kNanDiscoveryMacAddressChanged = 2;
+
 /**
  * AidlManager is responsible for managing the lifetime of all
  * aidl objects created by wpa_supplicant. This is a singleton
