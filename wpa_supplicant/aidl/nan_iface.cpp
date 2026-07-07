@@ -450,9 +450,8 @@ bool NanIface::isValid()
 		ret |= setNanConfigParam(
 			wpa_s, "cluster_id " MACSTR, MAC2STR(msg2.clusterId));
 		ret |= setNanConfigParam(
-			wpa_s, "max_bw %d",  kNanIfaceConfMaxBandwidth
-		);
-
+			wpa_s, "max_bw %d",  kNanIfaceConfMaxBandwidth);
+		ret |= setNanConfigParam(wpa_s, "beacon_prot %d", 1);
 		if (ret != 0) {
 			nan_status.status = NanStatusCode::INVALID_ARGS;
 			aidl_manager->notifyNanEnableResponse(
@@ -1233,6 +1232,11 @@ static int appendSecurityConfigToCmd(
 		" csid=%d", convertNanCipherSuiteTypeToSupplicantCipherSuiteType(
 			security_config.cipherType)
 	);
+	if (security_config.requiresEnhancedFrameProtection) {
+		cnt += snprintf(
+				cmd + cnt, cmd_size - cnt,
+				" gtk_csid=%d", NAN_CS_GTK_CCMP_128);
+	}
 	if (security_config.securityType == NanDataPathSecurityType::PASSPHRASE) {
 		char pwd_hex[2 * MAX_PASSPHRASE_LEN + 1];
 		wpa_snprintf_hex(pwd_hex, sizeof(pwd_hex), security_config.passphrase.data(),
