@@ -51,6 +51,8 @@ using NanPairingRequestType =
 	aidl::android::system::wifi::mainline_supplicant::NanPairingRequestType;
 using NanPairingAkm =
 	aidl::android::system::wifi::mainline_supplicant::NanPairingAkm;
+using NanSchedule =
+		::aidl::android::system::wifi::mainline_supplicant::NanSchedule;
 
 const std::string kMainlineSupplicantConfigPath =
 	"/apex/com.android.wifi/etc/wpa_supplicant_mainline.conf";
@@ -656,12 +658,6 @@ static std::string vectorToHexString(const std::vector<uint8_t>& input) {
 			return;
 		}
 
-                /* Hardcoded the schedule map config, remove when b/484354184 is done */
-                char cmd[] = "map_id=1 5745:feffffff";
-                if (wpas_nan_sched_config_map(wpa_s, cmd) < 0) {
-                     wpa_printf(MSG_ERROR, "Failed to set hardcoded schedule map");
-                }
-
 		// Setup Bootstrapping & Pairing Config
 		NanPairingConfig pairing_config = msg.pairingConfig;
 		setNanConfigParam(wpa_s, "pairing_setup %d", pairing_config.enablePairingSetup ? 1 : 0);
@@ -765,11 +761,6 @@ static std::string vectorToHexString(const std::vector<uint8_t>& input) {
 			return;
 		}
 
-                /* Hardcoded the schedule map config, remove when b/484354184 is done */
-                char cmd[] = "map_id=1 5745:feffffff";
-                if (wpas_nan_sched_config_map(wpa_s, cmd) < 0) {
-                    wpa_printf(MSG_ERROR, "Failed to set hardcoded schedule map");
-                }
 
 		if (msg.baseConfig.sessionId != 0) {
 			// Ignore subscribe update, this feature unsupported.
@@ -1250,6 +1241,82 @@ static int appendSecurityConfigToCmd(
 	return cnt;
 }
 
+static bool setNanSchedule(
+	struct wpa_supplicant* wpa_s,
+	const std::vector<NanSchedule>& schedule)
+{
+	bool success = true;
+	for (const auto& sched : schedule) {
+		std::string cmd_map = "map_id=" + std::to_string(sched.mapId);
+		for (const auto& committed : sched.committedSchedule) {
+			if (committed.isFrequencySet) {
+				cmd_map += " " + std::to_string(committed.channelFrequency) + ":" + committed.slotsBitmap;
+			}
+		}
+		if (wpas_nan_sched_config_map(wpa_s, cmd_map.c_str()) < 0) {
+			wpa_printf(
+				MSG_ERROR,
+				"Failed to set schedule map for map_id=%d",
+				sched.mapId);
+			success = false;
+		}
+	}
+
+	std::string potential_list = "";
+	for (const auto& sched : schedule) {
+		for (const auto& potential : sched.potentialSchedule) {
+			// Currently only support potential schedule with frequency set.
+			// Band only potential schedule will be considered in the future for 6 GHz upgrade.
+			if (potential.isFrequencySet) {
+				u8 op_class = 0;
+				u8 channel = 0;
+				enum oper_chan_width width = CONF_OPER_CHWIDTH_USE_HT;
+				if (potential.channelFrequency > 5000 && potential.channelFrequency < 5950) {
+					width = CONF_OPER_CHWIDTH_80MHZ;
+				}
+				ieee80211_freq_to_channel_ext(potential.channelFrequency, 0, width, &op_class, &channel);
+				const struct oper_class_map *o = nullptr;
+				for (int op = 0; global_op_class[op].op_class; op++) {
+					if (global_op_class[op].op_class == op_class) {
+						o = &global_op_class[op];
+						break;
+					}
+				}
+				int idx = -1;
+				if (o) {
+					for (int i = 0; i < 16; i++) {
+						if (op_class_idx_to_chan(o, i) == channel) {
+							idx = i;
+							break;
+						}
+					}
+				}
+				if (idx != -1) {
+					uint16_t bitmap = 1 << idx;
+					char bitmap_hex[16];
+					snprintf(bitmap_hex, sizeof(bitmap_hex), "%x", bitmap);
+					if (!potential_list.empty()) {
+						potential_list += ",";
+					}
+					potential_list += std::to_string(op_class) + ":0x" + bitmap_hex + ":" + std::to_string(potential.preference);
+				}
+			}
+		}
+	}
+
+	std::string potential_cmd = "override_potential_availability " + potential_list;
+	std::vector<char> cmd_buf(potential_cmd.begin(), potential_cmd.end());
+	cmd_buf.push_back('\0');
+	if (wpas_nan_set(wpa_s, cmd_buf.data()) < 0) {
+		wpa_printf(
+			MSG_ERROR,
+			"Failed to set potential schedule: %s",
+			potential_cmd.c_str());
+		success = false;
+	}
+	return success;
+}
+
 ::ndk::ScopedAStatus NanIface::initiateDataPathRequestInternal(
 	char16_t cmdId, const NanInitiateDataPathRequest& msg)
 {
@@ -1292,6 +1359,11 @@ static int appendSecurityConfigToCmd(
 		cnt = appendSecurityConfigToCmd(
 			cmd, kNanIfaceConfBufSize, cnt, msg.securityConfig);
 		if (cnt < 0 || cnt >= sizeof(cmd)) {
+			aidl_manager->notifyNanInitiateDataPathResponse(
+				ifname, cmdId, nan_status, msg.peerId);
+			return;
+		}
+		if (!setNanSchedule(wpa_s, msg.schedule)) {
 			aidl_manager->notifyNanInitiateDataPathResponse(
 				ifname, cmdId, nan_status, msg.peerId);
 			return;
@@ -1355,6 +1427,11 @@ static int appendSecurityConfigToCmd(
 				ifname, cmdId, nan_status);
 			return;
 		}
+		if (!setNanSchedule(wpa_s, msg.schedule)) {
+			aidl_manager->notifyNanRespondToDataPathIndicationResponse(
+				ifname, cmdId, nan_status);
+			return;
+		}
 
 		if (wpas_nan_ndp_response(wpa_s, cmd) >= 0) {
 			nan_status.status = NanStatusCode::SUCCESS;
@@ -1409,7 +1486,30 @@ static int appendSecurityConfigToCmd(
 	char16_t in_cmdId,
 	const std::vector<NanSchedule>& in_schedule)
 {
-	return createStatus(SupplicantStatusCode::FAILURE_UNSUPPORTED);
+	AidlManager* aidl_manager = AidlManager::getInstance();
+	if (!aidl_manager) {
+		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
+	}
+
+	enqueue([=, ifname = ifname_, wpa_global = wpa_global_, schedule = in_schedule] {
+		NanStatus nan_status;
+		nan_status.status = NanStatusCode::INVALID_ARGS;
+		struct wpa_supplicant* wpa_s =
+			wpa_supplicant_get_iface(wpa_global, ifname.c_str());
+		if (!wpa_s) {
+			nan_status.status = NanStatusCode::NAN_NOT_ALLOWED;
+			aidl_manager->notifyNanScheduleUpdateResponse(ifname, in_cmdId, nan_status);
+			return;
+		}
+
+		if (setNanSchedule(wpa_s, schedule)) {
+			nan_status.status = NanStatusCode::SUCCESS;
+		} else {
+			nan_status.status = NanStatusCode::INTERNAL_FAILURE;
+		}
+		aidl_manager->notifyNanScheduleUpdateResponse(ifname, in_cmdId, nan_status);
+	});
+	return ndk::ScopedAStatus::ok();
 }
 #else
 ::ndk::ScopedAStatus NanIface::registerEventCallbackInternal(
