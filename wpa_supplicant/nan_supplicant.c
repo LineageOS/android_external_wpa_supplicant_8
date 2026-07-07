@@ -1414,7 +1414,6 @@ int wpas_nan_init(struct wpa_supplicant *wpa_s)
 		nan.pairing_cfg.pairing_verification = true;
 		nan.pairing_cfg.cipher_suites = NAN_PAIRING_PASN_128 |
 						NAN_PAIRING_PASN_256;
-		nan.security_capab = NAN_CS_INFO_CAPA_GTK_SUPP_ALL << NAN_CS_INFO_CAPA_GTK_SUPP_POS;
 #endif /* CONFIG_PASN */
 
 		wpa_printf(MSG_DEBUG, "NAN: NDP support enabled");
@@ -3012,6 +3011,8 @@ int wpas_nan_ndp_request(struct wpa_supplicant *wpa_s, char *cmd)
 	u8 *interface_id = NULL;
 	struct wpa_supplicant *ndi_wpa_s = NULL;
 	int gtk_csid = 0;
+	u8 nd_pmk[PMK_LEN];
+	char nd_pmk_hex[2 * PMK_LEN + 1];
 
 	os_memset(&ndp, 0, sizeof(ndp));
 
@@ -3169,6 +3170,12 @@ int wpas_nan_ndp_request(struct wpa_supplicant *wpa_s, char *cmd)
 			goto fail;
 	}
 
+	if (!nan_peer_get_nd_pmk(wpa_s->nan, ndp.ndp_id.peer_nmi, nd_pmk)) {
+		wpa_snprintf_hex(nd_pmk_hex, sizeof(nd_pmk_hex), nd_pmk,
+						 PMK_LEN);
+		pmk = nd_pmk_hex;
+	}
+
 	if (wpas_nan_fill_nd_pmk(wpa_s, &ndp, handle, ndp.ndp_id.peer_nmi,
 				 pwd_decoded ? pwd_decoded : pwd, pmk) < 0) {
 		wpa_printf(MSG_INFO,
@@ -3249,6 +3256,8 @@ int wpas_nan_ndp_response(struct wpa_supplicant *wpa_s, char *cmd)
 	int ret = -1;
 	u8 *interface_id = NULL;
 	struct wpa_supplicant *ndi_wpa_s = NULL;
+	u8 nd_pmk[PMK_LEN];
+	char nd_pmk_hex[2 * PMK_LEN + 1];
 
 	if (!wpas_nan_ndp_allowed(wpa_s))
 		return -1;
@@ -3409,6 +3418,11 @@ int wpas_nan_ndp_response(struct wpa_supplicant *wpa_s, char *cmd)
 			pwd_decoded = wpas_nan_parse_password_hex(pwd_hex);
 			if (!pwd_decoded)
 				goto fail;
+		}
+
+		if (!nan_peer_get_nd_pmk(wpa_s->nan, ndp.ndp_id.peer_nmi, nd_pmk)) {
+			wpa_snprintf_hex(nd_pmk_hex, sizeof(nd_pmk_hex), nd_pmk, PMK_LEN);
+			pmk = nd_pmk_hex;
 		}
 
 		if (wpas_nan_fill_nd_pmk(wpa_s, &ndp, handle, publisher_nmi,

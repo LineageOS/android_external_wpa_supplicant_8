@@ -948,7 +948,9 @@ int nan_ndp_add_ndp_attr(struct nan_data *nan, struct nan_peer *peer,
 
 	if (ndp_setup->sec.present)
 		ndp_ctrl |= NAN_NDP_CTRL_SECURITY_PRESENT;
-
+	if (ndp_setup->sec.local_gtk.csid != NAN_CS_NONE && ndpe_supported) {
+		ndp_ctrl |= NAN_NDPE_CTRL_GTK_REQUIRED;
+	}
 	/*
 	 * The NDP attribute and the NDPE attribute are very similar in
 	 * structure so handle them in the same way where possible.
