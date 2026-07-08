@@ -792,7 +792,7 @@ static int nan_ndl_parse_ndc_attr(struct nan_data *nan,
 		return -1;
 	ext_ndc_len = ndc_attr_len - sizeof(*ndc_attr);
 
-	if (ext_ndc_len <= sizeof(struct nan_sched_entry)) {
+	if (ext_ndc_len < sizeof(struct nan_sched_entry)) {
 		wpa_printf(MSG_DEBUG, "NAN: NDL: Request with invalid len=%u",
 			   ndc_attr_len);
 		return -1;
@@ -1270,7 +1270,7 @@ int nan_ndl_handle_ndl_attr(struct nan_data *nan, struct nan_peer *peer,
 				break;
 		}
 
-		if (ret)
+		if (ret && params.type != NAN_NDL_TYPE_REQUEST)
 			ndc_ok = 0;
 	} else if (params.type == NAN_NDL_TYPE_RESPONSE) {
 		ndc_ok = 0;

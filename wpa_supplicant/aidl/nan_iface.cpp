@@ -22,6 +22,7 @@
 #include <thread>
 
 using aidl::android::hardware::wifi::supplicant::AidlManager;
+using aidl::android::hardware::wifi::supplicant::kNanDiscoveryMacAddressChanged;
 using aidl::android::hardware::wifi::supplicant::aidl_return_util::validateAndCall;
 using aidl::android::hardware::wifi::supplicant::misc_utils::convertVectorToWpaBuf;
 using aidl::android::hardware::wifi::supplicant::misc_utils::createStatus;
@@ -467,6 +468,7 @@ bool NanIface::isValid()
 		}
 		nan_status.status = NanStatusCode::SUCCESS;
 		aidl_manager->notifyNanEnableResponse(ifname, cmdId, nan_status);
+		aidl_manager->notifyNanClusterEvent(wpa_s, kNanDiscoveryMacAddressChanged, wpa_s->own_addr);
 	});
 
 	return ndk::ScopedAStatus::ok();
