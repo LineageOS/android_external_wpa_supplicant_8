@@ -8260,9 +8260,7 @@ static void wpa_supplicant_deinit_iface(struct wpa_supplicant *wpa_s,
 {
 	struct wpa_global *global = wpa_s->global;
 	struct wpa_supplicant *iface, *prev;
-#ifdef ANDROID
 	/**
-	 * On Android, the framework maintains interfaces separately.
 	 * First, check if the current context (wpa_s) represents the main
 	 * P2P Device operation. If it does, explicitly tear down all P2P groups
 	 * during deinitialization.
@@ -8272,28 +8270,10 @@ static void wpa_supplicant_deinit_iface(struct wpa_supplicant *wpa_s,
 		wpa_printf(MSG_INFO, "Iface: %s is deinitialized, remove all p2p groups", wpa_s->ifname);
 		wpas_p2p_group_remove(wpa_s, "*");
 	}
-#else
-	// On non-Android devices, interface control may still rely on the supplicant;
-	// remove all P2P groups when the top interface is removed.
-	if (wpa_s == wpa_s->parent || (wpa_s == wpa_s->p2pdev && wpa_s->p2p_mgmt))
-		wpas_p2p_group_remove(wpa_s, "*");
-#endif /* ANDROID */
 
 	iface = global->ifaces;
 	while (iface) {
-#ifdef ANDROID
-		/**
-		 * When deinitializing a non-P2P interface (e.g., a STA interface),
-		 * check for any underlying P2P device interfaces. If any exist,
-		 * explicitly remove their associated child P2P groups.
-		 */
-		if (iface->parent == wpa_s && iface->global->p2p_init_wpa_s == iface) {
-			wpa_printf(MSG_INFO,
-				"Remove remaining child p2p group %s from parent %s",
-				iface->ifname, wpa_s->ifname);
-			wpas_p2p_group_remove(wpa_s, iface->ifname);
-		}
-#endif /* ANDROID */
+
 		if (iface->p2pdev == wpa_s)
 			iface->p2pdev = iface->parent;
 		if (iface == wpa_s || iface->parent != wpa_s) {
