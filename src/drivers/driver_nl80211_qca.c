@@ -185,9 +185,9 @@ int wpa_driver_nl80211_driver_cmd_qca(void *priv, char *cmd, char *buf,
 			   __func__, board, cmd);
 		if (strncmp(board, "cutf", 4) == 0) {
 			wpa_printf(MSG_DEBUG,
-				   "%s: emulator based target, ignoring ioctl failure (ret:%d errno:%d)",
+				   "%s: emulator target, fallback to default driver_cmd(ret:%d errno:%d)",
 				   __func__, ret, errno);
-			return 0;
+			ret = wpa_driver_nl80211_driver_cmd(bss, cmd, buf, buf_len);
 		} else {
 			wpa_printf(MSG_ERROR,
 				   "%s: failed to issue private commands, ret:%d, errno:%d",
