@@ -1804,6 +1804,7 @@ cc_library_static {
         "aidl/sta_network.cpp",
         "aidl/supplicant.cpp",
         "aidl/supplicant_wifi_rtt_controller.cpp",
+        "aidl/vendor_nan_iface.cpp",
     ],
     shared_libs: [
         "android.hardware.wifi.supplicant-V6-ndk",

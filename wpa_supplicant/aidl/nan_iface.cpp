@@ -24,10 +24,12 @@
 using aidl::android::hardware::wifi::supplicant::AidlManager;
 using aidl::android::hardware::wifi::supplicant::kNanDiscoveryMacAddressChanged;
 using aidl::android::hardware::wifi::supplicant::aidl_return_util::validateAndCall;
+using aidl::android::hardware::wifi::supplicant::misc_utils::bytesToHexString;
 using aidl::android::hardware::wifi::supplicant::misc_utils::convertVectorToWpaBuf;
 using aidl::android::hardware::wifi::supplicant::misc_utils::createStatus;
 using aidl::android::hardware::wifi::supplicant::misc_utils::ensureConfigFileExistsAtPath;
 using aidl::android::hardware::wifi::supplicant::misc_utils::kIfaceDriverName;
+using aidl::android::hardware::wifi::supplicant::misc_utils::vectorToHexString;
 using aidl::android::system::wifi::mainline_supplicant::nan_utils::validateNanPublishConfig;
 using aidl::android::system::wifi::mainline_supplicant::nan_utils::validateNanSubscribeConfig;
 using aidl::android::system::wifi::mainline_supplicant::nan_utils::convertAidlNanPublishConfigToInternal;
@@ -55,6 +57,12 @@ using NanPairingAkm =
 	aidl::android::system::wifi::mainline_supplicant::NanPairingAkm;
 using NanSchedule =
 		::aidl::android::system::wifi::mainline_supplicant::NanSchedule;
+
+namespace aidl {
+namespace android {
+namespace system {
+namespace wifi {
+namespace mainline_supplicant {
 
 const std::string kMainlineSupplicantConfigPath =
 	"/apex/com.android.wifi/etc/wpa_supplicant_mainline.conf";
@@ -86,19 +94,6 @@ int setNanConfigParam(struct wpa_supplicant* wpa_s, const char* param, Args... a
 		return 1;
 	}
 	return wpas_nan_set(wpa_s, cmd);
-}
-
-static std::string bytesToHexString(const uint8_t* data, size_t len) {
-    if (!data || len == 0) return "";
-
-    std::stringstream ss;
-    ss << std::hex << std::setfill('0');
-
-    for (size_t i = 0; i < len; ++i) {
-        ss << std::setw(2) << static_cast<int>(data[i]);
-    }
-
-    return ss.str();
 }
 
 void NanIface::enqueue(std::function<void()> task) {
@@ -615,19 +610,6 @@ bool NanIface::isValid()
 	aidl_manager->notifyNanDeleteDataInterfaceResponse(ifname_, cmdId, nan_status);
 	wpa_printf(MSG_INFO, "Interface %s was removed successfully", ifaceName.c_str());
 	return ndk::ScopedAStatus::ok();
-}
-
-static std::string vectorToHexString(const std::vector<uint8_t>& input) {
-    std::stringstream ss;
-    ss << std::hex << std::setfill('0');
-
-    for (uint8_t byte : input) {
-        // std::setw(2) guarantees exactly two characters per byte
-        // This ensures the total length is always even.
-        ss << std::setw(2) << static_cast<int>(byte);
-    }
-
-    return ss.str();
 }
 
 ::ndk::ScopedAStatus NanIface::startPublishRequestInternal(
@@ -1728,3 +1710,9 @@ bool NanIface::isFollowupReceivedIndicationEnabled()
 {
 	return followup_received_indication_;
 }
+
+}  // namespace mainline_supplicant
+}  // namespace wifi
+}  // namespace system
+}  // namespace android
+}  // namespace aidl

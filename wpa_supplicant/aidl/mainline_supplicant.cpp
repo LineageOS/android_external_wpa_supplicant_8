@@ -19,6 +19,7 @@ using aidl::android::hardware::wifi::supplicant::misc_utils::createStatus;
 using aidl::android::hardware::wifi::supplicant::misc_utils::ensureConfigFileExistsAtPath;
 using aidl::android::hardware::wifi::supplicant::misc_utils::kIfaceDriverName;
 using aidl::android::system::wifi::mainline_supplicant::ISupplicantNanIface;
+using aidl::android::system::wifi::mainline_supplicant::NanIface;
 
 const std::string kMainlineSupplicantConfigPath =
 	"/apex/com.android.wifi/etc/wpa_supplicant_mainline.conf";
