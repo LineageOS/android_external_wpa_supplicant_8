@@ -46,6 +46,9 @@
 #if defined(CONFIG_DRIVER_NL80211_BRCM) || defined(CONFIG_DRIVER_NL80211_SYNA)
 #include "common/brcm_vendor.h"
 #endif /* CONFIG_DRIVER_NL80211_BRCM || CONFIG_DRIVER_NL80211_SYNA */
+#ifdef ANDROID
+#include <sys/system_properties.h>
+#endif /* ANDROID */
 
 #ifndef NETLINK_CAP_ACK
 #define NETLINK_CAP_ACK 10
@@ -2559,6 +2562,24 @@ static void nl80211_set_vendor_ops(struct wpa_driver_nl80211_data *drv)
 	} else {
 		drv->vendor_ops = NULL;
 	}
+#ifdef ANDROID
+	/*
+	 * On Android emulator based targets the chip_vendor_id returned
+	 * would be OUI_QCA, however in that case it should not map to
+	 * qca_vendor_ops, since emulator based target uses mac80211_hwsim.
+	 * Thus, fallback to using NULL as vendor_ops to use the earlier
+	 * dummy implementation.
+	 */
+	char board[PROP_VALUE_MAX];
+	__system_property_get("ro.product.board", board);
+	wpa_printf(MSG_DEBUG, "%s: ro.product.board='%s'", __func__, board);
+	if (strncmp(board, "cutf", 4) == 0) {
+		wpa_printf(MSG_DEBUG,
+			"%s: emulator based target, setting drv->vendor_ops to NULL",
+			__func__);
+		drv->vendor_ops = NULL;
+	}
+#endif /* ANDROID */
 }
 
 static void * wpa_driver_nl80211_drv_init(void *ctx, const char *ifname,

@@ -20,7 +20,6 @@
 #include "config.h"
 #ifdef ANDROID
 #include "android_drv.h"
-#include <sys/system_properties.h>
 #endif /* ANDROID */
 
 /*
@@ -171,29 +170,9 @@ int wpa_driver_nl80211_driver_cmd_qca(void *priv, char *cmd, char *buf,
 
 	ret = ioctl(drv->global->ioctl_sock, SIOCDEVPRIVATE + 1, &ifr);
 	if (ret < 0) {
-		/*
-		 * On emulator based targets the SIOCDEVPRIVATE+1 ioctl is not
-		 * supported and will fail. Check the board name via the Android
-		 * system property ro.product.board; if it carries the cutf prefix
-		 * the failure is expected and we return success to the caller.
-		 */
-#ifdef ANDROID
-		char board[PROP_VALUE_MAX];
-
-		__system_property_get("ro.product.board", board);
-		wpa_printf(MSG_DEBUG, "%s: ro.product.board='%s' cmd='%s'",
-			   __func__, board, cmd);
-		if (strncmp(board, "cutf", 4) == 0) {
-			wpa_printf(MSG_DEBUG,
-				   "%s: emulator based target, ignoring ioctl failure (ret:%d errno:%d)",
-				   __func__, ret, errno);
-			return 0;
-		} else {
-			wpa_printf(MSG_ERROR,
-				   "%s: failed to issue private commands, ret:%d, errno:%d",
-				   __func__, ret, errno);
-		}
-#endif /* ANDROID */
+		wpa_printf(MSG_ERROR,
+			"%s: failed to issue private commands, ret:%d, errno:%d",
+			__func__, ret, errno);
 	} else {
 		/* SETBAND returning DO_NOT_SEND_CHANNEL_CHANGE_EVENT suppresses
 		 * the channel-change event */
