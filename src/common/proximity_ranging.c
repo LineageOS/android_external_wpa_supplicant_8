@@ -999,7 +999,7 @@ static int pr_process_channels(const u8 *channel_list, size_t channel_list_len,
 		/* Channel List */
 		if (channels > end - pos) {
 			wpa_printf(MSG_INFO,
-				   "PR: Invalid channel list channel %d, size: %ld",
+				   "PR: Invalid channel list channel %d, size: %td",
 				   channels, end - pos);
 			return -1;
 		}
@@ -1012,7 +1012,7 @@ static int pr_process_channels(const u8 *channel_list, size_t channel_list_len,
 
 	if (ch->op_classes != op_class_count) {
 		wpa_printf(MSG_INFO,
-			   "PR: Channel list count mismatch %lu != %d",
+			   "PR: Channel list count mismatch %zu != %d",
 			   ch->op_classes, op_class_count);
 		return -1;
 	}
@@ -1094,7 +1094,7 @@ static void pr_process_edca_capabilities(const u8 *caps, size_t caps_len,
 	pr_process_channels(pos, end - pos, &edca_caps->channels);
 
 	wpa_printf(MSG_DEBUG,
-		   "PR: EDCA ISTA support=%u, EDCA RSTA support=%u, op classes count=%lu, country=%c%c",
+		   "PR: EDCA ISTA support=%u, EDCA RSTA support=%u, op classes count=%zu, country=%c%c",
 		   edca_caps->ista_support, edca_caps->rsta_support,
 		   edca_caps->channels.op_classes,
 		   valid_country_ch(edca_caps->country[0]) ?
@@ -1136,7 +1136,7 @@ static void pr_process_ntb_capabilities(const u8 *caps, size_t caps_len,
 	pr_process_channels(pos, end - pos, &ntb_caps->channels);
 
 	wpa_printf(MSG_DEBUG,
-		   "PR: NTB ISTA support=%u, NTB RSTA support=%u, op classes count=%lu, secure HE-LTF=%u, country=%c%c",
+		   "PR: NTB ISTA support=%u, NTB RSTA support=%u, op classes count=%zu, secure HE-LTF=%u, country=%c%c",
 		   ntb_caps->ista_support, ntb_caps->rsta_support,
 		   ntb_caps->channels.op_classes,
 		   ntb_caps->secure_he_ltf,
@@ -1347,7 +1347,7 @@ static void pr_process_op_mode(const u8 *caps, size_t caps_len,
 	pr_process_channels(pos, end - pos, &op_mode->channels);
 
 	wpa_printf(MSG_DEBUG,
-		   "PR: protocol type=%u, role type=%u, country=%c%c, channel size=%lu",
+		   "PR: protocol type=%u, role type=%u, country=%c%c, channel size=%zu",
 		   op_mode->protocol_type, op_mode->role,
 		   valid_country_ch(op_mode->country[0]) ?
 		   op_mode->country[0] : '_',
@@ -1524,7 +1524,7 @@ static u8 pr_pasn_get_best_op_mode(struct pr_data *pr, u8 peer_supp_roles,
 	}
 
 	wpa_printf(MSG_DEBUG,
-		   "PR PASN: Ranging Protocol=%u, Role=%u, country=%c%c, status=%d, op class size=%lu",
+		   "PR PASN: Ranging Protocol=%u, Role=%u, country=%c%c, status=%d, op class size=%zu",
 		   res_op_mode->protocol_type, res_op_mode->role,
 		   valid_country_ch(res_op_mode->country[0]) ?
 		   res_op_mode->country[0] : '_',
