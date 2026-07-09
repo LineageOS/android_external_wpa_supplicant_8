@@ -4501,6 +4501,16 @@ void AidlManager::notifyNanTerminateDataPathResponse(
 			std::placeholders::_1, id, status
 		));
 }
+void AidlManager::notifyNanScheduleUpdateResponse(
+	const std::string iface_name, const char16_t id, const NanStatus status)
+{
+	callWithEachNanIfaceCallback(
+		iface_name, std::bind(
+			&NanIface::ISupplicantNanIfaceEventCallback::
+			notifyScheduleUpdated,
+			std::placeholders::_1, id, status
+		));
+}
 #else
 void AidlManager::notifyNanClusterEvent(
 	struct wpa_supplicant* wpa_s, u8 new_cluster, const u8* peer_addr) {}
@@ -4581,6 +4591,8 @@ void AidlManager::notifyNanInitiateDataPathResponse(
 void AidlManager::notifyNanRespondToDataPathIndicationResponse(
 	const std::string iface_name, const char16_t id, const NanStatus status) {}
 void AidlManager::notifyNanTerminateDataPathResponse(
+	const std::string iface_name, const char16_t id, const NanStatus status) {}
+void AidlManager::notifyNanScheduleUpdateResponse(
 	const std::string iface_name, const char16_t id, const NanStatus status) {}
 #endif // CONFIG_NAN
 #else

@@ -892,6 +892,7 @@ static int nan_pairing_derive_nd_pmk(struct nan_data *nan_data,
 	if (ret)
 		wpa_printf(MSG_INFO,
 			   "NAN: Pairing: Failed to derive ND PMK");
+	os_memcpy(pasn->nd_pmk, nd_pmk, PMK_LEN);
 	return ret;
 }
 

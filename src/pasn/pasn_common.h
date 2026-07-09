@@ -112,6 +112,7 @@ struct pasn_data {
 	struct wpabuf *beacon_rsne_rsnxe;
 	struct wpa_ptk ptk;
 	struct crypto_ecdh *ecdh;
+	u8 nd_pmk[PMK_LEN];
 
 	struct wpabuf *comeback;
 	u16 comeback_after;
