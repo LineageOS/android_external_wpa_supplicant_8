@@ -2781,6 +2781,26 @@ int nan_peer_get_tk(struct nan_data *nan, const u8 *addr,
 	return nan_sec_get_tk(nan, peer, peer_ndi, local_ndi, tk, tk_len, csid);
 }
 
+int nan_peer_get_nd_pmk(struct nan_data *nan, const u8 *addr, u8 *nd_pmk)
+{
+	struct nan_peer *peer;
+
+	if (!nan || !addr || !nd_pmk)
+		return -1;
+
+	peer = nan_get_peer(nan, addr);
+	if (!peer)
+		return -1;
+	if (!(peer->pairing.flags & NAN_PAIRING_FLAG_PAIRED)) {
+		return -1;
+	}
+	if (!peer->pairing.pasn) {
+		return -1;
+	}
+	os_memcpy(nd_pmk, peer->pairing.pasn->nd_pmk, PMK_LEN);
+	return 0;
+}
+
 
 const struct nan_pairing_cfg * nan_peer_get_pairing_cfg(struct nan_data *nan,
 							const u8 *addr,

@@ -302,6 +302,8 @@ public:
 		const char16_t id, const NanStatus status);
 	void notifyNanTerminateDataPathResponse(const std::string iface_name,
 		const char16_t id, const NanStatus status);
+	void notifyNanScheduleUpdateResponse(const std::string iface_name,
+		const char16_t id, const NanStatus status);
 #endif /* MAINLINE_SUPPLICANT */
 
 	int getP2pIfaceAidlObjectByIfname(

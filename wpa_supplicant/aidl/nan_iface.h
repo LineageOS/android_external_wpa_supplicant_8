@@ -22,6 +22,7 @@ extern "C"
 #include "utils/common.h"
 #include "utils/includes.h"
 #include "wpa_supplicant_i.h"
+#include "common/ieee802_11_common.h"
 }
 
 using aidl::android::system::wifi::mainline_supplicant::BnSupplicantNanIface;

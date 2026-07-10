@@ -137,12 +137,9 @@ inline struct nan_publish_params convertAidlNanPublishConfigToInternal(
 
 	std::vector<int> cipher_list;
 	uint16_t cipher = static_cast<uint16_t>(in_msg.baseConfig.securityConfig.cipherType);
-	if (cipher & static_cast<uint16_t>(NanCipherSuiteType::SHARED_KEY_128_MASK)) {
-		cipher_list.push_back(NAN_CS_SK_CCM_128);
-	}
-	if (cipher & static_cast<uint16_t>(NanCipherSuiteType::SHARED_KEY_256_MASK)) {
-		cipher_list.push_back(NAN_CS_SK_GCM_256);
-	}
+	// Add shared key ciphers. As App is not required to set these, we will always add them.
+	cipher_list.push_back(NAN_CS_SK_CCM_128);
+	cipher_list.push_back(NAN_CS_SK_GCM_256);
 	if (cipher & static_cast<uint16_t>(NanCipherSuiteType::PUBLIC_KEY_2WDH_128_MASK)) {
 		cipher_list.push_back(NAN_CS_PK_2WDH_128);
 	}
