@@ -59,6 +59,7 @@ using aidl::android::hardware::wifi::supplicant::WifiTechnology;
 
 #ifdef MAINLINE_SUPPLICANT
 #ifdef CONFIG_NAN
+using aidl::android::system::wifi::mainline_supplicant::NanBandIndex;
 using aidl::android::system::wifi::mainline_supplicant::NanClusterEventInd;
 using aidl::android::system::wifi::mainline_supplicant::NanFollowupReceivedInd;
 using aidl::android::system::wifi::mainline_supplicant::NanIdentityResolutionAttribute;
@@ -4179,9 +4180,144 @@ void AidlManager::notifyPairingSecurityAssociationReceivedEvent(struct wpa_suppl
 	}
 }
 
+static std::string bytesToHexString(const uint8_t* data, size_t len) {
+	if (!data || len == 0) {
+		return "";
+	}
+	char buf[3];
+	std::string res = "";
+	for (size_t i = 0; i < len; ++i) {
+		snprintf(buf, sizeof(buf), "%02x", data[i]);
+		res += buf;
+	}
+	return res;
+}
+
+static std::vector<::aidl::android::system::wifi::mainline_supplicant::NanSchedule> convertPeerSchedules(
+	const struct nan_peer_schedule* sched, const struct nan_peer_potential_avail* pot)
+{
+	std::vector<::aidl::android::system::wifi::mainline_supplicant::NanSchedule> peer_schedule;
+	if (sched) {
+		for (int i = 0; i < sched->n_maps && i < NAN_MAX_MAPS; i++) {
+			::aidl::android::system::wifi::mainline_supplicant::NanSchedule aidl_sched;
+			aidl_sched.mapId = sched->maps[i].map_id;
+
+			for (int j = 0; j < sched->maps[i].n_chans && j < NAN_MAX_CHAN_ENTRIES; j++) {
+				const auto& chan = sched->maps[i].chans[j];
+				::aidl::android::system::wifi::mainline_supplicant::ScheduleBitmap bitmap;
+				bitmap.slotsBitmap = bytesToHexString(chan.tbm.bitmap, chan.tbm.len);
+				bitmap.isFrequencySet = true;
+				bitmap.channelFrequency = chan.chan.freq;
+				if (chan.chan.freq >= 2412 && chan.chan.freq <= 2484) {
+					bitmap.band = NanBandIndex::NAN_BAND_24GHZ;
+				} else if (chan.chan.freq >= 5180 && chan.chan.freq <= 5885) {
+					bitmap.band = NanBandIndex::NAN_BAND_5GHZ;
+				} else if (chan.chan.freq >= 5950) {
+					bitmap.band = NanBandIndex::NAN_BAND_6GHZ;
+				} else {
+					bitmap.band = NanBandIndex::NAN_BAND_UNKNOWN;
+				}
+
+				bitmap.preference = 0;
+
+				aidl_sched.committedSchedule.push_back(bitmap);
+
+			}
+			peer_schedule.push_back(aidl_sched);
+		}
+	}
+	if (pot) {
+		if (peer_schedule.empty()) {
+			::aidl::android::system::wifi::mainline_supplicant::NanSchedule new_sched;
+			new_sched.mapId = 1;
+			peer_schedule.push_back(new_sched);
+		}
+		if (peer_schedule.size() == 1) {
+			peer_schedule[0].mapId = 1;
+		}
+
+		auto add_potential_schedule = [&](const ::aidl::android::system::wifi::mainline_supplicant::ScheduleBitmap& bitmap) {
+			if (peer_schedule.size() == 1) {
+				peer_schedule[0].potentialSchedule.push_back(bitmap);
+				return;
+			}
+			int target_map_id = (bitmap.band == NanBandIndex::NAN_BAND_24GHZ) ? 0 : 1;
+			auto it = std::find_if(peer_schedule.begin(), peer_schedule.end(),
+				[target_map_id](const auto& s) { return s.mapId == target_map_id; });
+			if (it != peer_schedule.end()) {
+				it->potentialSchedule.push_back(bitmap);
+			} else if (target_map_id < static_cast<int>(peer_schedule.size())) {
+				peer_schedule[target_map_id].potentialSchedule.push_back(bitmap);
+			} else {
+				peer_schedule[0].potentialSchedule.push_back(bitmap);
+			}
+		};
+
+		for (unsigned int i = 0; i < pot->n_maps && i < NAN_MAX_MAPS; i++) {
+			const auto& entry = pot->maps[i];
+			for (int j = 0; j < entry.n_band_chan && j < NAN_MAX_CHAN_ENTRIES; j++) {
+				::aidl::android::system::wifi::mainline_supplicant::ScheduleBitmap bitmap;
+				bitmap.preference = entry.preference;
+
+				if (entry.is_band) {
+					bitmap.isFrequencySet = false;
+					u8 b_id = entry.entries[j].band_id;
+					if (b_id == NAN_BAND_ENTRY_2G) {
+						bitmap.band = NanBandIndex::NAN_BAND_24GHZ;
+					} else if (b_id == NAN_BAND_ENTRY_5G) {
+						bitmap.band = NanBandIndex::NAN_BAND_5GHZ;
+					} else if (b_id == NAN_BAND_ENTRY_6G) {
+						bitmap.band = NanBandIndex::NAN_BAND_6GHZ;
+					} else {
+						bitmap.band = NanBandIndex::NAN_BAND_UNKNOWN;
+					}
+					add_potential_schedule(bitmap);
+				} else {
+					bitmap.isFrequencySet = true;
+					u8 op = entry.entries[j].op_class;
+					u16 c_bitmap = entry.entries[j].chan_bitmap;
+
+					const struct oper_class_map *o = nullptr;
+					for (int k = 0; global_op_class[k].op_class; k++) {
+						if (global_op_class[k].op_class == op) {
+							o = &global_op_class[k];
+							break;
+						}
+					}
+					if (o) {
+						for (int bit = 0; bit < 16; bit++) {
+							if (c_bitmap & (1 << bit)) {
+								u8 chan = op_class_idx_to_chan(o, bit);
+								if (chan) {
+									int freq = ieee80211_chan_to_freq(nullptr, op, chan);
+									if (freq > 0) {
+										bitmap.channelFrequency = freq;
+										if (freq >= 2412 && freq <= 2484) {
+											bitmap.band = NanBandIndex::NAN_BAND_24GHZ;
+										} else if (freq >= 5180 && freq <= 5885) {
+											bitmap.band = NanBandIndex::NAN_BAND_5GHZ;
+										} else if (freq >= 5950) {
+											bitmap.band = NanBandIndex::NAN_BAND_6GHZ;
+										} else {
+											bitmap.band = NanBandIndex::NAN_BAND_UNKNOWN;
+										}
+										add_potential_schedule(bitmap);
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return peer_schedule;
+}
+
 void AidlManager::notifyNanDataPathRequestEvent(struct wpa_supplicant *wpa_s,
 	int discovery_id, const u8* peer_nmi_addr, const u8* init_ndi_addr, int ndp_id,
-	bool security_required, const u8* app_info, size_t app_info_len)
+	bool security_required, const u8* app_info, size_t app_info_len,
+	const struct nan_peer_schedule* sched, const struct nan_peer_potential_avail* pot)
 {
 	if (!wpa_s || !peer_nmi_addr || !init_ndi_addr) {
 		return;
@@ -4198,6 +4334,8 @@ void AidlManager::notifyNanDataPathRequestEvent(struct wpa_supplicant *wpa_s,
 		if (app_info && app_info_len > 0) {
 			request_ind.appInfo = byteArrToVec(app_info, app_info_len);
 		}
+		request_ind.peerSchedule = convertPeerSchedules(sched, pot);
+
 
 		callWithEachNanIfaceCallback(
 			misc_utils::charBufToString(wpa_s->ifname),
@@ -4209,7 +4347,8 @@ void AidlManager::notifyNanDataPathRequestEvent(struct wpa_supplicant *wpa_s,
 void AidlManager::notifyNanDataPathConfirmEvent(struct wpa_supplicant *wpa_s,
 	int ndp_id, bool success, const u8* peer_ndi_addr, const u8* app_info,
 	size_t app_info_len, u8 reason, const int* channel_freq_mhz, const int* bandwidth,
-	const int* num_spatial_stream, size_t num_configs)
+	const int* num_spatial_stream, size_t num_configs,
+	const struct nan_peer_schedule* sched, const struct nan_peer_potential_avail* pot)
 {
 	if (!wpa_s || !peer_ndi_addr) {
 		return;
@@ -4241,6 +4380,7 @@ void AidlManager::notifyNanDataPathConfirmEvent(struct wpa_supplicant *wpa_s,
 			channel_info.push_back(info);
 		}
 		confirm_ind.channelInfo = channel_info;
+		confirm_ind.peerSchedule = convertPeerSchedules(sched, pot);
 		callWithEachNanIfaceCallback(
 			misc_utils::charBufToString(wpa_s->ifname),
 			std::bind(
@@ -4298,6 +4438,27 @@ void AidlManager::notifyNanDataPathTerminatedEvent(struct wpa_supplicant *wpa_s,
 			std::bind(
 			&NanIface::ISupplicantNanIfaceEventCallback::eventDataPathTerminated,
 			std::placeholders::_1, ndp_id)
+		);
+	}
+}
+
+void AidlManager::notifyNanPeerScheduleUpdatedEvent(struct wpa_supplicant *wpa_s,
+	const u8* peer_nmi_addr, const struct nan_peer_schedule* sched,
+	const struct nan_peer_potential_avail* pot)
+{
+	if (!wpa_s || !peer_nmi_addr) {
+		return;
+	}
+
+	if (nan_iface_object_map_.find(wpa_s->ifname) !=
+		nan_iface_object_map_.end()) {
+		std::vector<::aidl::android::system::wifi::mainline_supplicant::NanSchedule> peer_schedule =
+			convertPeerSchedules(sched, pot);
+		callWithEachNanIfaceCallback(
+			misc_utils::charBufToString(wpa_s->ifname),
+			std::bind(
+			&NanIface::ISupplicantNanIfaceEventCallback::eventPeerScheduleUpdated,
+			std::placeholders::_1, macAddrToArray(peer_nmi_addr), peer_schedule)
 		);
 	}
 }
@@ -4537,11 +4698,13 @@ void AidlManager::notifyPairingSecurityAssociationReceivedEvent(struct wpa_suppl
 	int cipher, int discovery_session_id, int pairing_id) {}
 void AidlManager::notifyNanDataPathRequestEvent(struct wpa_supplicant *wpa_s,
 	int discovery_id, const u8* peer_nmi_addr, const u8* init_ndi_addr, int ndp_id,
-	bool security_required, const u8* app_info, size_t app_info_len) {}
+	bool security_required, const u8* app_info, size_t app_info_len,
+	const struct nan_peer_schedule* sched, const struct nan_peer_potential_avail* pot) {}
 void AidlManager::notifyNanDataPathConfirmEvent(struct wpa_supplicant *wpa_s,
 	int ndp_id, bool success, const u8* peer_ndi_addr, const u8* app_info,
 	size_t app_info_len, u8 status_code, const int* channel_freq_mhz, const int* bandwidth,
-	const int* num_spatial_stream, size_t num_configs) {}
+	const int* num_spatial_stream, size_t num_configs,
+	const struct nan_peer_schedule* sched, const struct nan_peer_potential_avail* pot) {}
 void AidlManager::notifyNanDataPathScheduleUpdateEvent(struct wpa_supplicant *wpa_s,
 	const u8* peer_nmi_addr, const int* channel_freq_mhz,
 	const int* bandwidth, const int* num_spatial_stream, const int* ndp_ids,
@@ -4594,6 +4757,9 @@ void AidlManager::notifyNanTerminateDataPathResponse(
 	const std::string iface_name, const char16_t id, const NanStatus status) {}
 void AidlManager::notifyNanScheduleUpdateResponse(
 	const std::string iface_name, const char16_t id, const NanStatus status) {}
+void AidlManager::notifyNanPeerScheduleUpdatedEvent(struct wpa_supplicant *wpa_s,
+	const u8* peer_nmi_addr, const struct nan_peer_schedule* sched,
+	const struct nan_peer_potential_avail* pot) {}
 #endif // CONFIG_NAN
 #else
 void AidlManager::notifyNanClusterEvent(
@@ -4622,17 +4788,22 @@ void AidlManager::notifyPairingSecurityAssociationReceivedEvent(struct wpa_suppl
 	int pairing_id) {}
 void AidlManager::notifyNanDataPathRequestEvent(struct wpa_supplicant *wpa_s,
 	int discovery_id, const u8* peer_nmi_addr, const u8* init_ndi_addr, int ndp_id,
-	bool security_required, const u8* app_info, size_t app_info_len) {}
+	bool security_required, const u8* app_info, size_t app_info_len,
+	const struct nan_peer_schedule* sched, const struct nan_peer_potential_avail* pot) {}
 void AidlManager::notifyNanDataPathConfirmEvent(struct wpa_supplicant *wpa_s,
 	int ndp_id, bool success, const u8* peer_ndi_addr, const u8* app_info,
 	size_t app_info_len, u8 status_code, const int* channel_freq_mhz, const int* bandwidth,
-	const int* num_spatial_stream, size_t num_configs) {}
+	const int* num_spatial_stream, size_t num_configs,
+	const struct nan_peer_schedule* sched, const struct nan_peer_potential_avail* pot) {}
 void AidlManager::notifyNanDataPathScheduleUpdateEvent(struct wpa_supplicant *wpa_s,
 	const u8* peer_nmi_addr, const int* channel_freq_mhz,
 	const int* bandwidth, const int* num_spatial_stream, const int* ndp_ids,
 	size_t num_configs) {}
 void AidlManager::notifyNanDataPathTerminatedEvent(struct wpa_supplicant *wpa_s,
 	int ndp_id) {}
+void AidlManager::notifyNanPeerScheduleUpdatedEvent(struct wpa_supplicant *wpa_s,
+	const u8* peer_nmi_addr, const struct nan_peer_schedule* sched,
+	const struct nan_peer_potential_avail* pot) {}
 #endif // MAINLINE_SUPPLICANT
 
 }  // namespace supplicant
