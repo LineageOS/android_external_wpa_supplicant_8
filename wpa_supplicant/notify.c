@@ -1918,10 +1918,11 @@ void wpas_notify_nan_ndp_connected(struct wpa_supplicant *wpa_s,
 		       ssi_hex ? ssi_hex : "",
 		       interface_id ? interface_id_hex : "");
 
-	wpas_aidl_notify_nan_ndp_confirmed(wpa_s, ndp_id, peer_ndi,
-		true/*is_success*/, 0/*No Reason*/, ssi, ssi_len);
+	wpas_aidl_notify_nan_ndp_confirmed(wpa_s, ndp_id, peer_nmi, peer_ndi,
+		true /*is_success*/, 0 /*No Reason*/,
+                                           ssi, ssi_len);
 
-	os_free(ssi_hex);
+        os_free(ssi_hex);
 	os_free(interface_id_hex);
 }
 
@@ -1944,8 +1945,9 @@ void wpas_notify_nan_ndp_disconnected(struct wpa_supplicant *wpa_s,
 	if (!locally_generated) {
 		if (failure) {
 			/* Remote peer reject NDP request */
-			wpas_aidl_notify_nan_ndp_confirmed(wpa_s, ndp_id,
-				peer_ndi, false, reason, nullptr, 0);
+			wpas_aidl_notify_nan_ndp_confirmed(
+				wpa_s, ndp_id, peer_nmi, peer_ndi, false, reason,
+				nullptr, 0);
 		} else {
 			/* Remote peer terminate existing NDP request */
 			wpas_aidl_notify_nan_ndp_terminated(wpa_s, ndp_id);
@@ -1970,6 +1972,8 @@ void wpas_notify_nan_schedule_changed(struct wpa_supplicant *wpa_s,
 	wpa_msg_global(wpa_s, MSG_INFO,
 		       NAN_PEER_SCHEDULE_CHANGED "peer_nmi=" MACSTR,
 		       MAC2STR(peer_nmi));
+
+	wpas_aidl_notify_nan_schedule_changed(wpa_s, peer_nmi);
 }
 
 

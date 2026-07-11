@@ -31,13 +31,10 @@
 #include "nan_iface.h"
 #endif
 
-extern "C"
-{
 #include "utils/common.h"
 #include "utils/includes.h"
 #include "wpa_supplicant_i.h"
 #include "driver_i.h"
-}
 
 #ifdef MAINLINE_SUPPLICANT
 using aidl::android::system::wifi::mainline_supplicant::NanCapabilities;
@@ -250,19 +247,25 @@ public:
 		const u8 *npk, int npk_len, int peer_nik_lifetime,
 		int identity_id, int cipher, int discovery_session_id,
 		int pairing_id);
+
 	void notifyNanDataPathRequestEvent(struct wpa_supplicant *wpa_s,
-		int discovery_id, const u8* peer_nmi_addr, const u8* init_ndi_addr, int npd_id,
-		bool security_required, const u8* app_info, size_t app_info_len);
+		int discovery_id, const u8* peer_nmi_addr, const u8* init_ndi_addr, int ndp_id,
+		bool security_required, const u8* app_info, size_t app_info_len,
+		const struct nan_peer_schedule* sched, const struct nan_peer_potential_avail* pot);
 	void notifyNanDataPathConfirmEvent(struct wpa_supplicant *wpa_s,
 		int ndp_id, bool success, const u8* peer_ndi_addr, const u8* app_info,
 		size_t app_info_len, u8 status_code, const int* channel_freq_mhz,
-		const int* bandwidth, const int* num_spatial_stream, size_t num_configs);
+		const int* bandwidth, const int* num_spatial_stream, size_t num_configs,
+		const struct nan_peer_schedule* sched, const struct nan_peer_potential_avail* pot);
 	void notifyNanDataPathScheduleUpdateEvent(struct wpa_supplicant *wpa_s,
 		const u8* peer_nmi_addr, const int* channel_freq_mhz,
 		const int* bandwidth, const int* num_spatial_stream, const int* ndp_ids,
 		size_t num_configs);
 	void notifyNanDataPathTerminatedEvent(struct wpa_supplicant *wpa_s,
 		int ndp_id);
+	void notifyNanPeerScheduleUpdatedEvent(struct wpa_supplicant *wpa_s,
+		const u8* peer_nmi_addr, const struct nan_peer_schedule* sched,
+		const struct nan_peer_potential_avail* pot);
 #ifdef MAINLINE_SUPPLICANT
 	void notifyNanCapabilitiesResponse(const std::string iface_name,
 		const char16_t id, const NanStatus status, const NanCapabilities capabilities);

@@ -1394,33 +1394,86 @@ void wpas_aidl_notify_nan_ndp_request(
 	if (!aidl_manager)
 		return;
 
+	struct nan_peer_schedule *sched_ptr = nullptr;
+	struct nan_peer_potential_avail *pot_ptr = nullptr;
+#ifdef CONFIG_NAN
+	struct nan_peer_schedule sched;
+	if (wpa_s->nan && nan_peer_get_schedule_info(wpa_s->nan, peer_nmi_addr, &sched) >= 0) {
+		sched_ptr = &sched;
+	}
+
+	struct nan_peer_potential_avail pot;
+	if (wpa_s->nan && nan_peer_get_pot_avail(wpa_s->nan, peer_nmi_addr, &pot) >= 0) {
+		pot_ptr = &pot;
+	}
+#endif
+
 	wpa_printf(MSG_DEBUG, "Notifying NAN NDP request");
 	aidl_manager->notifyNanDataPathRequestEvent(wpa_s, discovery_session_id,
 		peer_nmi_addr, init_ndi_addr, ndp_id,
 		// TODO(b/460750167): replace the magic number with nan_cipher_suite_id
-		csid != 0, app_info, app_info_len);
+		csid != 0, app_info, app_info_len, sched_ptr, pot_ptr);
 }
 
 void wpas_aidl_notify_nan_ndp_confirmed(
-		struct wpa_supplicant* wpa_s, u8 ndp_id, const u8* peer_ndi_addr,
+		struct wpa_supplicant* wpa_s, u8 ndp_id, const u8* peer_nmi, const u8* peer_ndi_addr,
 		bool is_success, u8 reason, const u8* app_info, size_t app_info_len)
 {
 	if (!wpa_s || !peer_ndi_addr || (app_info_len > 0 && !app_info))
 		return;
 
-	// TODO(b/460750167): get the channel info from wpas_nan_peer_info
-	// Command: "<addr> schedule"
-
 	AidlManager *aidl_manager = AidlManager::getInstance();
 	if (!aidl_manager)
 		return;
+
+	struct nan_peer_schedule *sched_ptr = nullptr;
+	struct nan_peer_potential_avail *pot_ptr = nullptr;
+#ifdef CONFIG_NAN
+	struct nan_peer_schedule sched;
+	if (wpa_s->nan && peer_nmi && nan_peer_get_schedule_info(wpa_s->nan, peer_nmi, &sched) >= 0) {
+		sched_ptr = &sched;
+	}
+
+	struct nan_peer_potential_avail pot;
+	if (wpa_s->nan && peer_nmi && nan_peer_get_pot_avail(wpa_s->nan, peer_nmi, &pot) >= 0) {
+		pot_ptr = &pot;
+	}
+#endif
 
 	wpa_printf(MSG_DEBUG, "Notifying NAN NDP confirmed");
 	aidl_manager->notifyNanDataPathConfirmEvent(wpa_s, ndp_id,
 		is_success, peer_ndi_addr,
 		app_info, app_info_len, reason,
 		/* TODO(b/460750167): channel info*/
-		nullptr, nullptr, nullptr, 0);
+		nullptr, nullptr, nullptr, 0, sched_ptr, pot_ptr);
+}
+
+void wpas_aidl_notify_nan_schedule_changed(
+		struct wpa_supplicant* wpa_s, const u8 *peer_nmi)
+{
+	if (!wpa_s || !peer_nmi)
+		return;
+
+	AidlManager *aidl_manager = AidlManager::getInstance();
+	if (!aidl_manager)
+		return;
+
+	struct nan_peer_schedule *sched_ptr = nullptr;
+	struct nan_peer_potential_avail *pot_ptr = nullptr;
+#ifdef CONFIG_NAN
+	struct nan_peer_schedule sched;
+	if (wpa_s->nan && nan_peer_get_schedule_info(wpa_s->nan, peer_nmi, &sched) >= 0) {
+		sched_ptr = &sched;
+	}
+
+	struct nan_peer_potential_avail pot;
+	if (wpa_s->nan && nan_peer_get_pot_avail(wpa_s->nan, peer_nmi, &pot) >= 0) {
+		pot_ptr = &pot;
+	}
+#endif
+
+	wpa_printf(MSG_DEBUG, "Notifying NAN peer schedule updated");
+	aidl_manager->notifyNanPeerScheduleUpdatedEvent(wpa_s, peer_nmi, sched_ptr, pot_ptr);
 }
 
 void wpas_aidl_notify_nan_ndp_terminated(struct wpa_supplicant* wpa_s, u8 ndp_id)

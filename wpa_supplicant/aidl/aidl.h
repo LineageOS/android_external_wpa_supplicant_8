@@ -214,14 +214,20 @@ extern "C"
 		int cipher_ver, int akmp, const u8 *npk, size_t npk_len,
 		int nik_lifetime, int identity_id, int cipher,
 		int discovery_session_id, int pairing_id);
+	struct nan_peer_schedule;
+	struct nan_peer_potential_avail;
 	void wpas_aidl_notify_nan_ndp_request(
 		struct wpa_supplicant* wpa_s, u8 ndp_id, const u8* peer_nmi_addr,
-		const u8* init_ndi_addr, u8 discovery_session_id, u8 csid, const u8* app_info,
-		size_t app_info_len);
+		const u8* init_ndi_addr, u8 discovery_session_id, u8 csid,
+		const u8* app_info, size_t app_info_len);
 	void wpas_aidl_notify_nan_ndp_confirmed(
-		struct wpa_supplicant* wpa_s, u8 ndp_id, const u8* peer_ndi_addr,
-		bool is_success, u8 reason, const u8* app_info, size_t app_info_len);
-	void wpas_aidl_notify_nan_ndp_terminated(struct wpa_supplicant* wpa_s, u8 ndp_id);
+		struct wpa_supplicant* wpa_s, u8 ndp_id, const u8* peer_nmi,
+		const u8* peer_ndi_addr, bool is_success, u8 reason,
+		const u8* app_info, size_t app_info_len);
+	void wpas_aidl_notify_nan_ndp_terminated(
+		struct wpa_supplicant* wpa_s, u8 ndp_id);
+	void wpas_aidl_notify_nan_schedule_changed(
+		struct wpa_supplicant* wpa_s, const u8* peer_nmi);
 	// TODO(b/460750167): Add NAN NDP Schedule Update Event notification
 	// TODO(b/460750167): Add NAN Pairing Event notification
 #else   // CONFIG_CTRL_IFACE_AIDL
@@ -481,9 +487,16 @@ static void wpas_aidl_notify_nan_ndp_request(
 		const u8* init_ndi_addr, u8 discovery_session_id, u8 csid, const u8* app_info,
 		size_t app_info_len) {}
 static void wpas_aidl_notify_nan_ndp_confirmed(
-		struct wpa_supplicant* wpa_s, u8 ndp_id, const u8* peer_ndi_addr,
-		bool is_success, u8 reason, const u8* app_info, size_t app_info_len) {}
+		struct wpa_supplicant* wpa_s, u8 ndp_id, const u8* peer_nmi,
+    const u8* peer_ndi_addr, bool is_success, u8 reason, const u8* app_info,
+    size_t app_info_len)
+{
+}
 static void wpas_aidl_notify_nan_ndp_terminated(struct wpa_supplicant* wpa_s, u8 ndp_id) {}
+static void wpas_aidl_notify_nan_schedule_changed(
+		struct wpa_supplicant* wpa_s, const u8* peer_nmi)
+{
+}
 #endif  // CONFIG_CTRL_IFACE_AIDL
 
 #ifdef _cplusplus
