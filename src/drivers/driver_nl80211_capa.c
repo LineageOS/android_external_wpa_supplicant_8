@@ -1201,7 +1201,7 @@ static void pmsr_type_ftm_handler(struct wpa_driver_nl80211_data *drv,
 
 	/* Parse ranging type capabilities */
 	if (tb[NL80211_PMSR_FTM_CAPA_ATTR_TYPE_CAPS] &&
-	    !nla_parse_nested(type_caps, NL80211_PMSR_FTM_TYPE_CAPA_ATTR_MAX,
+	    nla_parse_nested(type_caps, NL80211_PMSR_FTM_TYPE_CAPA_ATTR_MAX,
 			      tb[NL80211_PMSR_FTM_CAPA_ATTR_TYPE_CAPS],
 			      NULL) == 0) {
 		drv->capa.ranging_type.infra_support =
@@ -1244,7 +1244,7 @@ static void pmsr_type_ftm_handler(struct wpa_driver_nl80211_data *drv,
 	/* Parse RSTA capabilities */
 	if (tb[NL80211_PMSR_FTM_CAPA_ATTR_RSTA_SUPPORT] &&
 	    tb[NL80211_PMSR_FTM_CAPA_ATTR_RSTA_CAPS] &&
-	    !nla_parse_nested(rsta_caps, NL80211_PMSR_FTM_CAPA_ATTR_MAX,
+	    nla_parse_nested(rsta_caps, NL80211_PMSR_FTM_CAPA_ATTR_MAX,
 			      tb[NL80211_PMSR_FTM_CAPA_ATTR_RSTA_CAPS],
 			      NULL) == 0) {
 		drv->capa.rsta.support_ntb =
