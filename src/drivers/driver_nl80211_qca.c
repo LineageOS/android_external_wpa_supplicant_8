@@ -135,6 +135,26 @@ int wpa_driver_nl80211_driver_cmd_qca(void *priv, char *cmd, char *buf,
 
 	/* Step 2: Command not recognised - fall through to SIOCDEVPRIVATE+1 */
 
+	/*
+	 * MACADDR: retrieve the interface hardware address via ioctl and
+	 * format the reply as "Macaddr = XX:XX:XX:XX:XX:XX" so that the
+	 * AIDL getMacAddressInternal() parser in sta_iface.cpp can consume it.
+	 * This must be handled here rather than via the SIOCDEVPRIVATE+1 path
+	 * because the kernel private command does not return the formatted
+	 * string that the upper layer expects.
+	 */
+	if (os_strcasecmp(cmd, "MACADDR") == 0) {
+		u8 macaddr[ETH_ALEN] = {};
+
+		ret = linux_get_ifhwaddr(drv->global->ioctl_sock,
+					 bss->ifname, macaddr);
+		if (!ret)
+			ret = os_snprintf(buf, buf_len,
+					  "Macaddr = " MACSTR "\n",
+					  MAC2STR(macaddr));
+		return ret;
+	}
+
 #ifndef HOSTAPD
 	/*
 	 * Re-route commands received on a P2P dedicated interface (no netdev)
