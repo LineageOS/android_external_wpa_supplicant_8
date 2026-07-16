@@ -25,6 +25,8 @@ static void wpas_pr_pasn_timeout(void *eloop_ctx, void *timeout_ctx);
 
 /* Total listen window (ms) for the PASN responder ROC */
 #define PR_PASN_RESPONDER_ROC_DURATION 5000
+/* Initiator PASN auth timeout (s) */
+#define PR_PASN_AUTH_TIMEOUT           10
 #endif /* CONFIG_PASN */
 
 
@@ -1193,7 +1195,8 @@ static void wpas_pr_pasn_auth_start_cb(struct wpa_radio_work *work, int deinit)
 	}
 
 	eloop_cancel_timeout(wpas_pr_pasn_timeout, wpa_s, NULL);
-	eloop_register_timeout(2, 0, wpas_pr_pasn_timeout, wpa_s, NULL);
+	eloop_register_timeout(PR_PASN_AUTH_TIMEOUT, 0, wpas_pr_pasn_timeout,
+			       wpa_s, NULL);
 	wpa_s->pr_pasn_auth_work = work;
 	return;
 
