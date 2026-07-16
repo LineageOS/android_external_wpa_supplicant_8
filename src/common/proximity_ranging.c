@@ -1425,11 +1425,29 @@ static void pr_process_op_mode(const u8 *caps, size_t caps_len,
 }
 
 
+/* pr_op_class_band_priority - Return band preference for channel selection
+ *
+ * Higher value means higher preference when bandwidth is equal:
+ *   0 = 2.4 GHz
+ *   1 = 5 GHz
+ *   2 = 6 GHz
+ */
+static int pr_op_class_band_priority(const struct oper_class_map *map)
+{
+	if (is_6ghz_op_class(map->op_class))
+		return 2;
+	if (map->mode == HOSTAPD_MODE_IEEE80211A)
+		return 1;
+	return 0;
+}
+
+
 static void pr_choose_best_channel(struct pr_channels *common_channel,
 				   u8 *op_class, u8 *op_channel)
 {
-	int bw;
+	int bw, band;
 	int max_bw = 0;
+	int max_band = -1;
 	const struct oper_class_map *map;
 	size_t i;
 
@@ -1448,10 +1466,12 @@ static void pr_choose_best_channel(struct pr_channels *common_channel,
 		if (!map)
 			continue;
 		bw = oper_class_bw_to_int(map);
-		if (bw > max_bw) {
+		band = pr_op_class_band_priority(map);
+		if (bw > max_bw || (bw == max_bw && band > max_band)) {
 			*op_class = common_channel->op_class[i].op_class;
 			*op_channel = common_channel->op_class[i].channel[0];
 			max_bw = bw;
+			max_band = band;
 		}
 	}
 
