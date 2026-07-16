@@ -12,6 +12,7 @@
 #include "wpa_common.h"
 #include "utils/list.h"
 #include "wps/wps_defs.h"
+#include "common/ieee802_11_common.h"
 
 #define DEVICE_IDENTITY_KEY_LEN 16
 #define DEVICE_IDENTITY_TAG_LEN 8
@@ -45,6 +46,16 @@
 #define PR_NEGOTIATION_SUCCESS 0
 #define PR_NEGOTIATION_UPDATE 1
 #define PR_NEGOTIATION_FAIL 2
+
+/**
+ * enum pr_session_end_reason - Reason codes for ranging session end
+ */
+enum pr_session_end_reason {
+	PR_SESSION_END_TIMEOUT       = 0,
+	PR_SESSION_END_USER_ABORT    = 1,
+	PR_SESSION_END_PEER_COMPLETE = 2,
+	PR_SESSION_END_NEG_FAILED    = 3,
+};
 
 enum pr_pasn_role {
 	PR_ROLE_IDLE = 0,
@@ -591,6 +602,8 @@ struct pr_config {
 				   const u8 *peer_addr, u8 ranging_role,
 				   u8 protocol_type, u8 op_class, u8 op_channel,
 				   u8 self_format_bw, u8 peer_format_bw);
+
+	void (*device_found)(void *ctx, const struct pr_device *dev);
 };
 
 struct pr_data {
