@@ -352,6 +352,7 @@ struct pr_pasn_ranging_params {
 	u32 continuous_ranging_session_time;
 
 	int forced_pr_freq;
+	int preferred_freq;
 	u8 ranging_op_class;
 	u16 channel_width; /* channel width in MHz (20/40/80/160/320) */
 	u8 format_bw;
