@@ -11591,6 +11591,8 @@ static int wpas_ctrl_iface_pr_pasn_start(struct wpa_supplicant *wpa_s,
 			params.auth_mode = atoi(token + 5);
 		} else if (os_strncmp(token, "forced_pr_freq=", 15) == 0) {
 			params.forced_pr_freq = atoi(token + 15);
+		} else if (os_strncmp(token, "preferred_freq=", 15) == 0) {
+			params.preferred_freq = atoi(token + 15);
 		} else if (os_strncmp(token, "num_bursts_exp=", 15) == 0) {
 			params.num_bursts_exp = atoi(token + 15);
 		} else if (os_strncmp(token, "ftmr_retries=", 13) == 0) {
