@@ -45,12 +45,13 @@ bool MainlineSupplicant::isValid() {
 
 ::ndk::ScopedAStatus MainlineSupplicant::addNanInterface(
 	const std::string& in_ifaceName,
+	const std::array<uint8_t, 6>& macAddr,
 	std::shared_ptr<ISupplicantNanIface>* _aidl_return)
 {
 	return validateAndCall(
 		this, SupplicantStatusCode::FAILURE_IFACE_INVALID,
 		&MainlineSupplicant::addNanInterfaceInternal, _aidl_return,
-		in_ifaceName);
+		in_ifaceName, macAddr);
 }
 
 ::ndk::ScopedAStatus MainlineSupplicant::removeNanInterface(
@@ -110,7 +111,8 @@ MainlineSupplicant::getVendorSupplicantInternal()
 }
 
 std::pair<std::shared_ptr<ISupplicantNanIface>, ndk::ScopedAStatus>
-MainlineSupplicant::addNanInterfaceInternal(const std::string& ifaceName)
+MainlineSupplicant::addNanInterfaceInternal(
+	const std::string& ifaceName, const std::array<uint8_t, 6>& macAddr)
 {
 	u8 addr[ETH_ALEN];
 	size_t pos = ifaceName.find('-');
@@ -152,9 +154,17 @@ MainlineSupplicant::addNanInterfaceInternal(const std::string& ifaceName)
 			createStatus(SupplicantStatusCode::FAILURE_UNKNOWN)};
 	}
 
+	if (is_multicast_ether_addr(macAddr.data())) {
+		wpa_printf(
+			MSG_ERROR, "Invalid MAC address: must be a unicast address");
+		return {
+			nullptr,
+			createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID)};
+	}
+
 	if (wpa_drv_if_add(
-		wpa_s, WPA_IF_NAN, nan_iface_name.c_str(), NULL, NULL, NULL, addr,
-		NULL) < 0) {
+		wpa_s, WPA_IF_NAN, nan_iface_name.c_str(), macAddr.data(), NULL, NULL,
+		addr, NULL) < 0) {
 		wpa_printf(MSG_ERROR, "Failed to create NAN iface");
 		return {
 			nullptr,
