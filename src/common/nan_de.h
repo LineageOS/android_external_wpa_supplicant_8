@@ -304,6 +304,9 @@ int nan_de_subscribe(struct nan_de *de, const char *service_name,
 		     const u8 *addr);
 
 void nan_de_cancel_subscribe(struct nan_de *de, int subscribe_id);
+int nan_de_update_subscribe(struct nan_de *de, int subscribe_id,
+			    const struct wpabuf *ssi,
+			    struct nan_subscribe_params *params);
 
 /* handle = publish_id or subscribe_id
  * req_instance_id = peer publish_id or subscribe_id */

@@ -167,6 +167,9 @@ int wpas_nan_subscribe(struct wpa_supplicant *wpa_s,
 		       struct nan_subscribe_params *params, bool p2p);
 void wpas_nan_cancel_subscribe(struct wpa_supplicant *wpa_s,
 			       int subscribe_id);
+int wpas_nan_update_subscribe(struct wpa_supplicant *wpa_s, int subscribe_id,
+			      const struct wpabuf *ssi,
+			      struct nan_subscribe_params *params);
 int wpas_nan_transmit(struct wpa_supplicant *wpa_s, int handle,
 		      const struct wpabuf *ssi, const struct wpabuf *elems,
 		      const u8 *peer_addr, u8 req_instance_id, u32 *cookie);

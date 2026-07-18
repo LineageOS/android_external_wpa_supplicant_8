@@ -5002,6 +5002,15 @@ void wpas_nan_de_ranging_negotiated(void *ctx, const u8 *peer_addr,
 		wpa_printf(MSG_ERROR,
 			   "NAN: Ranging negotiation failed for " MACSTR,
 			   MAC2STR(peer_addr));
+		if (wpa_s->nan_ranging_params) {
+			if (wpa_s->nan_ranging_params->cookie != 0) {
+				wpa_printf(MSG_DEBUG,
+					   "NAN: Stopping ranging measurement in driver on failure");
+				wpa_drv_stop_peer_measurement(wpa_s);
+			}
+			os_free(wpa_s->nan_ranging_params);
+			wpa_s->nan_ranging_params = NULL;
+		}
 		pending = wpas_nan_find_pending_discovery(wpa_s, peer_addr);
 		if (pending) {
 			if (pending->ranging_indication_type == 0) {
@@ -5422,6 +5431,16 @@ void wpas_nan_cancel_subscribe(struct wpa_supplicant *wpa_s,
 }
 
 
+int wpas_nan_update_subscribe(struct wpa_supplicant *wpa_s, int subscribe_id,
+			      const struct wpabuf *ssi,
+			      struct nan_subscribe_params *params)
+{
+	if (!wpa_s->nan_de)
+		return -1;
+	return nan_de_update_subscribe(wpa_s->nan_de, subscribe_id, ssi, params);
+}
+
+
 int wpas_nan_usd_subscribe_stop_listen(struct wpa_supplicant *wpa_s,
 				       int subscribe_id)
 {
@@ -5646,6 +5665,7 @@ void wpas_nan_measurement_result(struct wpa_supplicant *wpa_s,
 			bool egress_met = false;
 			u32 ranging_indications = 0;
 			bool notify = false;
+			bool in_range = false;
 			bool is_ingress_only;
 			bool is_egress_only;
 			bool is_both;
@@ -5687,35 +5707,21 @@ void wpas_nan_measurement_result(struct wpa_supplicant *wpa_s,
 			}
 
 			if (pending->ranging_indication_type == 0) {
+				in_range = true;
+			} else if (is_ingress_only) {
+				in_range = ingress_met;
+			} else if (is_egress_only) {
+				in_range = egress_met;
+			} else if (is_both) {
+				in_range = ingress_met && egress_met;
+			}
+
+			if (in_range && !pending->match_notified) {
 				notify = true;
 				pending->match_notified = true;
-			} else if (is_ingress_only) {
-				if (ingress_met && !pending->match_notified) {
-					notify = true;
-					pending->match_notified = true;
-				} else if (!ingress_met &&
-					   pending->match_notified) {
-					/* Moved out of ingress zone */
-					pending->match_notified = false;
-				}
-			} else if (is_egress_only) {
-				if (egress_met && !pending->match_notified) {
-					notify = true;
-					pending->match_notified = true;
-				} else if (!egress_met &&
-					   pending->match_notified) {
-					/* Moved back into egress zone */
-					pending->match_notified = false;
-				}
-			} else if (is_both) {
-				if (ingress_met && !pending->match_notified) {
-					notify = true;
-					pending->match_notified = true;
-				} else if (egress_met &&
-					   pending->match_notified) {
-					notify = true;
-					pending->match_notified = false;
-				}
+			} else if (!in_range && pending->match_notified) {
+				notify = false;
+				pending->match_notified = false;
 			}
 
 			if (notify) {

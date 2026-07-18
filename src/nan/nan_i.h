@@ -877,6 +877,7 @@ void nan_add_ranging_attr(struct nan_data *nan, struct nan_peer *peer,
 void nan_add_ranging_setup_attr(struct nan_data *nan, struct nan_peer *peer,
 				struct wpabuf *buf);
 int nan_clear_peer_schedule(struct nan_data *nan, struct nan_peer *peer);
+
 #ifdef CONFIG_PASN
 int nan_nira_get_tag_nonce(const struct nan_config *nan, u8 *nonce, u8 *tag);
 void nan_pairing_deinit_peer(struct nan_peer *peer);

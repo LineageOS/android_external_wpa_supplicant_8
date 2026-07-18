@@ -2674,6 +2674,71 @@ void nan_de_cancel_subscribe(struct nan_de *de, int subscribe_id)
 }
 
 
+int nan_de_update_subscribe(struct nan_de *de, int subscribe_id,
+			    const struct wpabuf *ssi,
+			    struct nan_subscribe_params *params)
+{
+	struct nan_de_service *srv;
+
+	wpa_printf(MSG_DEBUG, "NAN: UpdateSubscribe(subscribe_id=%d)", subscribe_id);
+
+	if (subscribe_id < 1 || subscribe_id > NAN_DE_MAX_SERVICE)
+		return -1;
+	srv = de->service[subscribe_id - 1];
+	if (!srv || srv->type != NAN_DE_SUBSCRIBE)
+		return -1;
+
+	if (ssi) {
+		wpabuf_free(srv->ssi);
+		srv->ssi = wpabuf_dup(ssi);
+		if (!srv->ssi)
+			return -1;
+	}
+
+	if (params) {
+		srv->subscribe.proximity_ranging = params->proximity_ranging;
+		srv->subscribe.ranging_interval_ms = params->ranging_interval_ms;
+		srv->subscribe.ranging_indication_type = params->ranging_indication_type;
+		srv->subscribe.ingress_distance_cm = params->ingress_distance_cm;
+		srv->subscribe.egress_distance_cm = params->egress_distance_cm;
+		srv->subscribe.ranging_freq = params->ranging_freq;
+		srv->subscribe.ranging_channel = params->ranging_channel;
+		srv->subscribe.ranging_op_class = params->ranging_op_class;
+		srv->subscribe.ranging_bw = params->ranging_bw;
+		srv->subscribe.close_proximity = params->close_proximity;
+
+		srv->is_pr = params->proximity_ranging;
+		srv->close_proximity = params->close_proximity;
+
+		if (params->match_filter_rx) {
+			wpabuf_free(srv->matching_filter_rx);
+			srv->matching_filter_rx =
+				wpabuf_parse_bin(params->match_filter_rx);
+			if (!srv->matching_filter_rx ||
+			    wpabuf_len(srv->matching_filter_rx) > 255) {
+				wpa_printf(MSG_DEBUG,
+					   "NAN: Failed to parse RX matching filter during update");
+				return -1;
+			}
+		}
+
+		if (params->match_filter_tx) {
+			wpabuf_free(srv->matching_filter_tx);
+			srv->matching_filter_tx =
+				wpabuf_parse_bin(params->match_filter_tx);
+			if (!srv->matching_filter_tx ||
+			    wpabuf_len(srv->matching_filter_tx) > 255) {
+				wpa_printf(MSG_DEBUG,
+					   "NAN: Failed to parse TX matching filter during update");
+				return -1;
+			}
+		}
+	}
+
+	return 0;
+}
+
+
 int nan_de_transmit(struct nan_de *de, int handle,
 		    const struct wpabuf *ssi, const struct wpabuf *elems,
 		    const u8 *peer_addr, u8 req_instance_id,

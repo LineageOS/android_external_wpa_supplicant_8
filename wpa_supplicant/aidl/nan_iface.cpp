@@ -775,10 +775,27 @@ static std::string vectorToHexString(const std::vector<uint8_t>& input) {
 
 
 		if (msg.baseConfig.sessionId != 0) {
-			// Ignore subscribe update, this feature unsupported.
+			struct nan_subscribe_params params =
+				convertAidlNanSubscribeConfigToInternal(msg);
+			std::string hex_matching_tx = vectorToHexString(msg.baseConfig.txMatchFilter);
+			std::string hex_matching_rx = vectorToHexString(msg.baseConfig.rxMatchFilter);
+			params.match_filter_tx = hex_matching_tx.c_str();
+			params.match_filter_rx = hex_matching_rx.c_str();
+
+			auto ssi_buf =
+				convertVectorToWpaBuf(msg.baseConfig.serviceSpecificInfo);
+
+			int ret = wpas_nan_update_subscribe(
+				wpa_s, msg.baseConfig.sessionId, ssi_buf.get(), &params);
+			if (ret < 0) {
+				nan_status.status = NanStatusCode::INTERNAL_FAILURE;
+				aidl_manager->notifyNanStartSubscribeResponse(
+					ifname, cmdId, nan_status, msg.baseConfig.sessionId);
+				return;
+			}
 			nan_status.status = NanStatusCode::SUCCESS;
-			aidl_manager->notifyNanStartSubscribeResponse(ifname, cmdId, nan_status,
-				msg.baseConfig.sessionId);
+			aidl_manager->notifyNanStartSubscribeResponse(
+				ifname, cmdId, nan_status, msg.baseConfig.sessionId);
 			return;
 		}
 

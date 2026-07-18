@@ -569,14 +569,14 @@ int nan_action_rx_ranging(struct nan_data *nan, struct nan_peer *peer,
 			return -1;
 		}
 
-		eloop_cancel_timeout(nan_ranging_state_timeout, nan, peer);
-
 		if (setup->dialog_token != peer->ranging_setup.dialog_token) {
 			wpa_printf(MSG_DEBUG,
 				"NAN: Ranging Response token mismatch (rx %u, expected %u), ignoring",
 				setup->dialog_token, peer->ranging_setup.dialog_token);
 			return -1;
 		}
+
+		eloop_cancel_timeout(nan_ranging_state_timeout, nan, peer);
 
 		type = setup->type_and_status & NAN_RANGING_SETUP_TYPE_MASK;
 		if (type != NAN_RANGING_SETUP_TYPE_RESPONSE) {
