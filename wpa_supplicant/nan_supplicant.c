@@ -28,9 +28,14 @@
 #include "aidl/aidl.h"
 
 #ifdef CONFIG_NAN
+struct nan_pending_discovery;
 void wpas_nan_de_ranging_negotiated(void *ctx, const u8 *peer_addr,
 				    bool is_initiator,
 				    struct nan_ranging_params *negotiated_params);
+static void wpas_nan_clear_pending_discovery(struct wpa_supplicant *wpa_s);
+static void wpas_nan_notify_pending_discovery(struct wpa_supplicant *wpa_s,
+					      struct nan_pending_discovery *pending,
+					      int dist_mm, int ranging_indications);
 #endif /* CONFIG_NAN */
 
 #define DEFAULT_NAN_MASTER_PREF 2
@@ -1600,6 +1605,7 @@ void wpas_nan_deinit(struct wpa_supplicant *wpa_s)
 		os_free(wpa_s->nan_ranging_params);
 		wpa_s->nan_ranging_params = NULL;
 	}
+	wpas_nan_clear_pending_discovery(wpa_s);
 
 	for (i = 0; i < MAX_NAN_RADIOS; i++)
 		clear_sched_config(&wpa_s->nan_sched[i]);
@@ -4530,6 +4536,134 @@ static int wpas_nan_de_listen(void *ctx, unsigned int freq,
 }
 
 
+struct nan_pending_discovery {
+	struct dl_list list;
+	struct nan_discovery_result res;
+	u8 peer_addr[ETH_ALEN];
+	u8 *ssi;
+	u8 *match_filter;
+	size_t match_filter_len;
+	u32 ingress_distance_cm;
+	u32 egress_distance_cm;
+	u32 ranging_indication_type;
+	bool match_notified;
+};
+
+static void wpas_nan_clear_pending_discovery(struct wpa_supplicant *wpa_s)
+{
+	struct nan_pending_discovery *pending, *tmp;
+
+	dl_list_for_each_safe(pending, tmp, &wpa_s->nan_pending_discovery,
+			      struct nan_pending_discovery, list) {
+		dl_list_del(&pending->list);
+		os_free(pending->ssi);
+		os_free(pending->match_filter);
+		os_free(pending);
+	}
+}
+
+static int wpas_nan_add_pending_discovery(struct wpa_supplicant *wpa_s,
+					  struct nan_discovery_result *res,
+					  const u8 *match_filter,
+					  size_t match_filter_len)
+{
+	struct nan_pending_discovery *pending;
+
+	pending = os_zalloc(sizeof(*pending));
+	if (!pending)
+		return -1;
+
+	os_memcpy(&pending->res, res, sizeof(*res));
+	pending->res.pmkid_list = NULL;
+	pending->res.pmkid_count = 0;
+	pending->res.cipher_suites = NULL;
+	pending->res.n_cipher_suites = 0;
+	os_memcpy(pending->peer_addr, res->peer_addr, ETH_ALEN);
+	pending->res.peer_addr = pending->peer_addr;
+
+	if (res->ssi && res->ssi_len) {
+		pending->ssi = os_malloc(res->ssi_len);
+		if (!pending->ssi) {
+			os_free(pending);
+			return -1;
+		}
+		os_memcpy(pending->ssi, res->ssi, res->ssi_len);
+		pending->res.ssi = pending->ssi;
+	}
+
+	if (match_filter && match_filter_len) {
+		pending->match_filter = os_malloc(match_filter_len);
+		if (!pending->match_filter) {
+			os_free(pending->ssi);
+			os_free(pending);
+			return -1;
+		}
+		os_memcpy(pending->match_filter, match_filter, match_filter_len);
+		pending->match_filter_len = match_filter_len;
+	}
+
+	pending->ingress_distance_cm = res->ingress_distance_cm;
+	pending->egress_distance_cm = res->egress_distance_cm;
+	pending->ranging_indication_type = res->ranging_indication_type;
+
+	dl_list_add(&wpa_s->nan_pending_discovery, &pending->list);
+	return 0;
+}
+
+static struct nan_pending_discovery *
+wpas_nan_find_pending_discovery(struct wpa_supplicant *wpa_s, const u8 *peer_addr)
+{
+	struct nan_pending_discovery *pending;
+
+	dl_list_for_each(pending, &wpa_s->nan_pending_discovery,
+			 struct nan_pending_discovery, list) {
+		if (os_memcmp(pending->peer_addr, peer_addr, ETH_ALEN) == 0)
+			return pending;
+	}
+	return NULL;
+}
+
+
+static void wpas_nan_notify_pending_discovery(struct wpa_supplicant *wpa_s,
+					      struct nan_pending_discovery *pending,
+					      int dist_mm, int ranging_indications)
+{
+	const struct nan_pairing_cfg *pairing_cfg;
+	const u8 *nonce = NULL;
+	const u8 *tag = NULL;
+	u16 bootstrap_methods = 0;
+	bool pairing_setup = false;
+	bool pairing_cache = false;
+	bool pairing_verification = false;
+
+	pairing_cfg = nan_peer_get_pairing_cfg(wpa_s->nan,
+					       pending->res.peer_addr,
+					       &nonce, &tag);
+	if (pairing_cfg) {
+		pairing_setup = pairing_cfg->pairing_setup;
+		pairing_cache = pairing_cfg->npk_caching;
+		pairing_verification = pairing_cfg->pairing_verification;
+
+		if (nan_bootstrap_get_supported_methods(wpa_s->nan,
+							pending->res.peer_addr,
+							&bootstrap_methods) < 0) {
+			wpa_printf(MSG_ERROR,
+				   "NAN: Failed to get bootstrap methods for pending notify");
+		}
+	} else {
+		wpa_printf(MSG_DEBUG,
+			   "NAN: Peer not found for pairing config, using defaults for notification");
+	}
+
+	wpas_notify_nan_discovery_result(wpa_s, &pending->res,
+					 pending->match_filter,
+					 pending->match_filter_len,
+					 pairing_setup, pairing_cache,
+					 pairing_verification, bootstrap_methods,
+					 nonce, tag);
+}
+
+
 static void
 wpas_nan_de_discovery_result(void *ctx, struct nan_discovery_result *res,
 			     const u8 *match_filter, size_t match_filter_len)
@@ -4542,6 +4676,35 @@ wpas_nan_de_discovery_result(void *ctx, struct nan_discovery_result *res,
 	bool pairing_setup = false;
 	bool npk_caching = false;
 	bool pairing_verification = false;
+
+	if (res->perform_ranging) {
+		struct nan_ranging_params params;
+		os_memset(&params, 0, sizeof(params));
+		params.ingress_distance_cm = res->ingress_distance_cm;
+		params.egress_distance_cm = res->egress_distance_cm;
+		params.ranging_indication_type = res->ranging_indication_type;
+		params.burst_size = DEFAULT_NAN_FTM_BURST_SIZE;
+		params.freq = res->ranging_freq;
+		params.channel = res->ranging_channel;
+		params.op_class = res->ranging_op_class;
+		params.bw = res->ranging_bw;
+
+		if (nan_range_request(wpa_s->nan, res->peer_addr, &params) < 0) {
+			wpa_printf(MSG_ERROR, "NAN: Failed to trigger ranging,"
+				" fallback to immediate notification");
+		} else {
+			wpa_printf(MSG_DEBUG, "NAN: Ranging triggered for peer " MACSTR
+				   ", delaying discovery notification",
+				   MAC2STR(res->peer_addr));
+			if (wpas_nan_add_pending_discovery(wpa_s, res, match_filter,
+							   match_filter_len) < 0) {
+				wpa_printf(MSG_ERROR,
+					   "NAN: Failed to add pending discovery, falling back to immediate notification");
+			} else {
+				return;
+			}
+		}
+	}
 
 	if (wpa_s->nan != NULL) {
 		pairing_cfg = nan_peer_get_pairing_cfg(wpa_s->nan, res->peer_addr,
@@ -4756,6 +4919,7 @@ void wpas_nan_de_ranging_negotiated(void *ctx, const u8 *peer_addr,
 {
 	struct wpa_supplicant *wpa_s = ctx;
 	struct pr_pasn_ranging_params *params;
+	struct nan_pending_discovery *pending;
 	int ret;
 	u16 channel_width = 0;
 	u32 center_freq1 = 0, center_freq2 = 0;
@@ -4764,6 +4928,25 @@ void wpas_nan_de_ranging_negotiated(void *ctx, const u8 *peer_addr,
 	wpa_printf(MSG_DEBUG,
 		   "NAN: Ranging negotiated with " MACSTR " (initiator=%d)",
 		   MAC2STR(peer_addr), is_initiator);
+
+	if (!negotiated_params) {
+		wpa_printf(MSG_ERROR,
+			   "NAN: Ranging negotiation failed for " MACSTR,
+			   MAC2STR(peer_addr));
+		pending = wpas_nan_find_pending_discovery(wpa_s, peer_addr);
+		if (pending) {
+			wpa_printf(MSG_DEBUG,
+				   "NAN: Ranging negotiation failed, sending fallback notification");
+			wpas_nan_notify_pending_discovery(wpa_s, pending, 0, 0);
+			dl_list_del(&pending->list);
+			os_free(pending->ssi);
+			os_free(pending->match_filter);
+			os_free(pending);
+		}
+		return;
+	}
+
+
 
 	/* Derive center frequencies and channel width from op_class/channel */
 	ret = wpas_pr_op_class_to_chan_params(negotiated_params->op_class,
@@ -4800,10 +4983,12 @@ void wpas_nan_de_ranging_negotiated(void *ctx, const u8 *peer_addr,
 	os_memcpy(params->peer_addr, peer_addr, ETH_ALEN);
 	os_memcpy(params->src_addr, wpa_s->own_addr, ETH_ALEN);
 	params->freq = negotiated_params->freq;
-	params->ranging_role = is_initiator ? 1 : 0;
+	params->ranging_role = is_initiator ? PR_ISTA_SUPPORT : PR_RSTA_SUPPORT;
+	params->ranging_type = PR_EDCA_BASED_RANGING;
 
 	params->ftms_per_burst = negotiated_params->burst_size;
-
+	params->ingress_threshold = (u64)negotiated_params->ingress_distance_cm * 10;
+	params->egress_threshold = (u64)negotiated_params->egress_distance_cm * 10;
 	params->ranging_op_class = negotiated_params->op_class;
 	params->channel_width = channel_width;
 	params->format_bw = format_bw;
@@ -5349,6 +5534,8 @@ void wpas_nan_data_interface_removed(struct wpa_supplicant *wpa_s)
 void wpas_nan_measurement_result(struct wpa_supplicant *wpa_s,
 				 struct peer_measurement_result *res)
 {
+	struct nan_pending_discovery *pending;
+
 	if (!res)
 		return;
 
@@ -5365,10 +5552,117 @@ void wpas_nan_measurement_result(struct wpa_supplicant *wpa_s,
 			" status=1", MAC2STR(res->addr));
 	}
 
+	pending = wpas_nan_find_pending_discovery(wpa_s, res->addr);
+	if (pending) {
+		if (res->status == 0 && res->ftm.has_data && !res->ftm.fail) {
+			s64 dist_mm = res->ftm.dist_avg;
+			u32 dist_cm = (dist_mm > 0) ? (u32)(dist_mm / 10) : 0;
+			bool ingress_met = false;
+			bool egress_met = false;
+			u32 ranging_indications = 0;
+			bool notify = false;
+			bool is_ingress_only;
+			bool is_egress_only;
+			bool is_both;
+
+			is_ingress_only =
+				(pending->ranging_indication_type ==
+				 NAN_RANGING_INDICATE_INGRESS);
+			is_egress_only =
+				(pending->ranging_indication_type ==
+				 NAN_RANGING_INDICATE_EGRESS);
+			is_both =
+				((pending->ranging_indication_type &
+				  (NAN_RANGING_INDICATE_INGRESS |
+				   NAN_RANGING_INDICATE_EGRESS)) ==
+				 (NAN_RANGING_INDICATE_INGRESS |
+				  NAN_RANGING_INDICATE_EGRESS));
+
+			wpa_printf(MSG_DEBUG,
+				   "NAN: Pending discovery found. Distance: %d cm (Ingress: %d, Egress: %d, Indications: 0x%x)",
+				   dist_cm, pending->ingress_distance_cm,
+				   pending->egress_distance_cm,
+				   pending->ranging_indication_type);
+
+			if (pending->ranging_indication_type &
+			    NAN_RANGING_INDICATE_INGRESS) {
+				if (dist_cm <= pending->ingress_distance_cm) {
+					ingress_met = true;
+					ranging_indications |=
+						NAN_RANGING_INDICATE_INGRESS;
+				}
+			}
+			if (pending->ranging_indication_type &
+			    NAN_RANGING_INDICATE_EGRESS) {
+				if (dist_cm >= pending->egress_distance_cm) {
+					egress_met = true;
+					ranging_indications |=
+						NAN_RANGING_INDICATE_EGRESS;
+				}
+			}
+
+			if (pending->ranging_indication_type == 0) {
+				notify = true;
+				pending->match_notified = true;
+			} else if (is_ingress_only) {
+				if (ingress_met && !pending->match_notified) {
+					notify = true;
+					pending->match_notified = true;
+				} else if (!ingress_met &&
+					   pending->match_notified) {
+					/* Moved out of ingress zone */
+					pending->match_notified = false;
+				}
+			} else if (is_egress_only) {
+				if (egress_met && !pending->match_notified) {
+					notify = true;
+					pending->match_notified = true;
+				} else if (!egress_met &&
+					   pending->match_notified) {
+					/* Moved back into egress zone */
+					pending->match_notified = false;
+				}
+			} else if (is_both) {
+				if (ingress_met && !pending->match_notified) {
+					notify = true;
+					pending->match_notified = true;
+				} else if (egress_met &&
+					   pending->match_notified) {
+					notify = true;
+					pending->match_notified = false;
+				}
+			}
+
+			if (notify) {
+				wpa_printf(MSG_DEBUG,
+					   "NAN: Geofence met (indications=0x%x), notifying discovery",
+					   ranging_indications);
+				wpas_nan_notify_pending_discovery(wpa_s,
+								  pending,
+								  (int)dist_mm,
+								  ranging_indications);
+			}
+		}
+	}
+
 	/* If this is the final result, clean up */
 	if (res->final) {
 		wpa_printf(MSG_DEBUG, "NAN: Ranging session complete");
 		wpa_drv_stop_peer_measurement(wpa_s);
+		if (pending) {
+			if (pending->ranging_indication_type == 0 &&
+			    !pending->match_notified) {
+				wpa_printf(MSG_DEBUG,
+					   "NAN: Ranging session finished without successful measurement, sending fallback notification");
+				wpas_nan_notify_pending_discovery(wpa_s,
+								  pending,
+								  0, 0);
+			}
+			dl_list_del(&pending->list);
+			os_free(pending->ssi);
+			os_free(pending->match_filter);
+			os_free(pending);
+		}
 	}
 }
 

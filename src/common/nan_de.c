@@ -1746,10 +1746,18 @@ send_event:
 	res.pmkid_list = pmkid_count > 0 ? pmkid_list : NULL;
 	res.pmkid_count = pmkid_count;
 
-	res.ranging_freq = srv->subscribe.ranging_freq;
-	res.ranging_channel = srv->subscribe.ranging_channel;
-	res.ranging_op_class = srv->subscribe.ranging_op_class;
-	res.ranging_bw = srv->subscribe.ranging_bw;
+	res.perform_ranging = srv->subscribe.proximity_ranging &&
+		(sdea_control & NAN_SDEA_CTRL_RANGING_REQ);
+	if (res.perform_ranging) {
+		res.ingress_distance_cm = srv->subscribe.ingress_distance_cm;
+		res.egress_distance_cm = srv->subscribe.egress_distance_cm;
+		res.ranging_interval_ms = srv->subscribe.ranging_interval_ms;
+		res.ranging_indication_type = srv->subscribe.ranging_indication_type;
+		res.ranging_freq = srv->subscribe.ranging_freq;
+		res.ranging_channel = srv->subscribe.ranging_channel;
+		res.ranging_op_class = srv->subscribe.ranging_op_class;
+		res.ranging_bw = srv->subscribe.ranging_bw;
+	}
 
 	res.peer_ranging_req = !!(sdea_control & NAN_SDEA_CTRL_RANGING_REQ);
 

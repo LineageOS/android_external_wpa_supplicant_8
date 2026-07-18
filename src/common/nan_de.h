@@ -42,6 +42,11 @@ struct nan_discovery_result {
 	bool pairing_setup_supp;
 	bool npk_nik_caching_supp;
 	u16 pbm;
+	bool perform_ranging;
+	u32 ingress_distance_cm;
+	u32 egress_distance_cm;
+	u32 ranging_interval_ms;
+	u32 ranging_indication_type;
 	u32 ranging_freq;
 	u8 ranging_channel;
 	u8 ranging_op_class;

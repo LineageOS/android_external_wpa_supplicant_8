@@ -702,6 +702,9 @@ struct nan_attr_ranging_setup {
 #define NAN_FTM_PARAM_FORMAT_MASK    0x3F
 #define NAN_FTM_PARAM_FORMAT_SHIFT   15
 
+#define NAN_RANGING_INDICATE_INGRESS BIT(0)
+#define NAN_RANGING_INDICATE_EGRESS BIT(1)
+
 struct nan_ranging_params {
 	u8 burst_size;
 	u8 burst_duration;
@@ -710,6 +713,9 @@ struct nan_ranging_params {
 	u8 op_class;
 	int freq;
 	int bw;
+	u32 ingress_distance_cm;
+	u32 egress_distance_cm;
+	u32 ranging_indication_type;
 };
 
 #endif /* NAN_DEFS_H */

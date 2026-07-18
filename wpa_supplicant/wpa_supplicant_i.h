@@ -1767,6 +1767,7 @@ struct wpa_supplicant {
 	struct nan_capa nan_capa;
 	struct nan_data *nan;
 	struct pr_pasn_ranging_params *nan_ranging_params;
+	struct dl_list nan_pending_discovery;
 	struct nan_cluster_config nan_cluster_config;
 	u8 schedule_sequence_id;
 	struct nan_schedule_config nan_sched[MAX_NAN_RADIOS];
