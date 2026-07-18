@@ -1427,6 +1427,17 @@ int wpas_nan_init(struct wpa_supplicant *wpa_s)
 	nan.start = wpas_nan_start_cb;
 	nan.stop = wpas_nan_stop_cb;
 	nan.update_config = wpas_nan_update_config_cb;
+#ifdef CONFIG_NAN
+	nan.ranging_negotiated = wpas_nan_de_ranging_negotiated;
+#endif /* CONFIG_NAN */
+	nan.send_naf = wpas_nan_send_naf_cb;
+	nan.get_chans = wpas_nan_get_chans_cb;
+	nan.is_valid_publish_id = wpas_nan_is_valid_publish_id_cb;
+	nan.set_peer_schedule = wpas_nan_set_peer_schedule_cb;
+	nan.set_group_key = wpas_nan_set_group_key_cb;
+	nan.get_seqnum = wpas_nan_get_seqnum_cb;
+	nan.schedule_changed = wpas_nan_schedule_changed_cb;
+	nan.transmit_followup = wpas_nan_transmit_followup_cb;
 
 	/* NDP and bootstrapping enabled */
 	if (wpa_s->nan_capa.drv_flags & WPA_DRIVER_FLAGS_NAN_SUPPORT_NDP) {
@@ -1450,21 +1461,10 @@ int wpas_nan_init(struct wpa_supplicant *wpa_s)
 		nan.ndp_action_notif = wpas_nan_ndp_action_notif_cb;
 		nan.ndp_connected = wpas_nan_ndp_connected_cb;
 		nan.ndp_disconnected = wpas_nan_ndp_disconnected_cb;
-#ifdef CONFIG_NAN
-		nan.ranging_negotiated = wpas_nan_de_ranging_negotiated;
-#endif /* CONFIG_NAN */
-		nan.send_naf = wpas_nan_send_naf_cb;
-		nan.get_chans = wpas_nan_get_chans_cb;
-		nan.is_valid_publish_id = wpas_nan_is_valid_publish_id_cb;
-		nan.set_peer_schedule = wpas_nan_set_peer_schedule_cb;
-		nan.set_group_key = wpas_nan_set_group_key_cb;
-		nan.get_seqnum = wpas_nan_get_seqnum_cb;
-		nan.schedule_changed = wpas_nan_schedule_changed_cb;
 
 		wpa_printf(MSG_DEBUG, "NAN: Bootstrap support enabled");
 		nan.bootstrap_request = wpas_nan_bootstrap_request_cb;
 		nan.bootstrap_completed = wpas_nan_bootstrap_completed_cb;
-		nan.transmit_followup = wpas_nan_transmit_followup_cb;
 		nan.get_supported_bootstrap_methods =
 			wpas_nan_get_service_bootstrap_methods;
 
@@ -1474,33 +1474,34 @@ int wpas_nan_init(struct wpa_supplicant *wpa_s)
 			wpa_printf(MSG_DEBUG,
 				   "NAN: Driver does not support getting peer inactivity");
 
-		/*
-		 * Set the group security capabilities based on driver support
-		 */
-		if ((wpa_s->drv_enc & (WPA_DRIVER_CAPA_ENC_CCMP |
-				       WPA_DRIVER_CAPA_ENC_GCMP_256)) &&
-		    (wpa_s->drv_enc & (WPA_DRIVER_CAPA_ENC_BIP |
-				       WPA_DRIVER_CAPA_ENC_BIP_GMAC_256))) {
-			/*
-			 * By default, use BIP-CMAC-128 cipher suite for
-			 * group keys for maximum compatibility.
-			 */
-			if (!(wpa_s->drv_enc & WPA_DRIVER_CAPA_ENC_BIP))
-				nan.security_capab |=
-					NAN_CS_INFO_CAPA_IGTK_USE_NCS_BIP_GMAC_256;
-
-			/*
-			 * By default enable only GTK/IGTK support. Beacon
-			 * protection support can be enabled separately
-			 */
-			nan.security_capab |=
-				NAN_CS_INFO_CAPA_GTK_SUPP_NO_BIGTK <<
-				NAN_CS_INFO_CAPA_GTK_SUPP_POS;
-		}
-
-		wpa_printf(MSG_DEBUG, "NAN: security capabilities=0x%02x",
-			   nan.security_capab);
 	}
+
+	/*
+	 * Set the group security capabilities based on driver support
+	 */
+	if ((wpa_s->drv_enc & (WPA_DRIVER_CAPA_ENC_CCMP |
+			       WPA_DRIVER_CAPA_ENC_GCMP_256)) &&
+	    (wpa_s->drv_enc & (WPA_DRIVER_CAPA_ENC_BIP |
+			       WPA_DRIVER_CAPA_ENC_BIP_GMAC_256))) {
+		/*
+		 * By default, use BIP-CMAC-128 cipher suite for
+		 * group keys for maximum compatibility.
+		 */
+		if (!(wpa_s->drv_enc & WPA_DRIVER_CAPA_ENC_BIP))
+			nan.security_capab |=
+				NAN_CS_INFO_CAPA_IGTK_USE_NCS_BIP_GMAC_256;
+
+		/*
+		 * By default enable only GTK/IGTK support. Beacon
+		 * protection support can be enabled separately
+		 */
+		nan.security_capab |=
+			NAN_CS_INFO_CAPA_GTK_SUPP_NO_BIGTK <<
+			NAN_CS_INFO_CAPA_GTK_SUPP_POS;
+	}
+
+	wpa_printf(MSG_DEBUG, "NAN: security capabilities=0x%02x",
+		   nan.security_capab);
 
 	nan.dev_capa.cdw_info =
 		((1 << NAN_CDW_INFO_2G_POS) & NAN_CDW_INFO_2G_MASK) |
@@ -4951,6 +4952,9 @@ int wpas_nan_de_init(struct wpa_supplicant *wpa_s)
 
 void wpas_nan_de_deinit(struct wpa_supplicant *wpa_s)
 {
+	if (!wpa_s || !wpa_s->nan_de)
+		return;
+
 	eloop_cancel_timeout(wpas_nan_usd_remain_on_channel_timeout,
 			     wpa_s, ELOOP_ALL_CTX);
 	nan_de_deinit(wpa_s->nan_de);

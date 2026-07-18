@@ -272,6 +272,9 @@ static void nan_peer_clear_all(struct nan_data *nan)
 
 void nan_deinit(struct nan_data *nan)
 {
+	if (!nan)
+		return;
+
 	wpa_printf(MSG_DEBUG, "NAN: Deinit");
 
 	nan_stop(nan);

@@ -1193,6 +1193,9 @@ static void nan_de_run_timer(struct nan_de *de)
 
 void nan_de_deinit(struct nan_de *de)
 {
+	if (!de)
+		return;
+
 	eloop_cancel_timeout(nan_de_timer, de, NULL);
 	nan_de_flush(de);
 	os_free(de);
