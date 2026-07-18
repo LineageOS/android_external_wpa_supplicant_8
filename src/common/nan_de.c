@@ -523,10 +523,41 @@ static void nan_de_tx_sdf(struct nan_de *de, struct nan_de_service *srv,
 	len += NAN_ATTR_HDR_LEN + sda_len;
 
 	/* Service Descriptor Extension attribute */
-	sdea_len = 1 + 2;
-	if (ssi)
-		sdea_len += 2 + 4 + wpabuf_len(ssi);
-	len += NAN_ATTR_HDR_LEN + sdea_len;
+	sdea_len = 0;
+	if (srv->type == NAN_DE_PUBLISH || srv->type == NAN_DE_SUBSCRIBE || ssi) {
+		sdea_len = 1 + 2; /* Instance ID + Control */
+		if (srv->type == NAN_DE_PUBLISH) {
+			if (srv->publish.fsd)
+				sdea_ctrl |= NAN_SDEA_CTRL_FSD_REQ;
+			if (srv->publish.fsd_gas)
+				sdea_ctrl |= NAN_SDEA_CTRL_FSD_GAS;
+			if (srv->gtk_required)
+				sdea_ctrl |= NAN_SDEA_CTRL_GTK_REQ;
+			if (srv->data_path) {
+				sdea_ctrl |= NAN_SDEA_CTRL_DATA_PATH_REQ;
+				if (srv->cipher_suites_list &&
+				    srv->security_required)
+					sdea_ctrl |= NAN_SDEA_CTRL_SECURITY_REQ;
+			}
+			if (srv->publish.proximity_ranging) {
+				sdea_ctrl |= NAN_SDEA_CTRL_RANGING_REQ;
+				sdea_ctrl |= NAN_SDEA_CTRL_RANGE_LIMIT;
+			}
+		} else if (srv->type == NAN_DE_SUBSCRIBE) {
+			if (srv->subscribe.proximity_ranging) {
+				sdea_ctrl |= NAN_SDEA_CTRL_RANGING_REQ;
+				sdea_ctrl |= NAN_SDEA_CTRL_RANGE_LIMIT;
+			}
+		}
+
+		if (sdea_ctrl & NAN_SDEA_CTRL_RANGE_LIMIT)
+			sdea_len += 4;
+
+		if (ssi)
+			sdea_len += 2 + 4 + wpabuf_len(ssi);
+	}
+	if (sdea_len)
+		len += NAN_ATTR_HDR_LEN + sdea_len;
 
 	/* Element Container attribute */
 	if (srv->elems)
@@ -591,42 +622,29 @@ static void nan_de_tx_sdf(struct nan_de *de, struct nan_de_service *srv,
 	}
 
 	/* Service Descriptor Extension attribute */
-	if (srv->type == NAN_DE_PUBLISH || srv->type == NAN_DE_SUBSCRIBE || ssi) {
-		if (srv->type == NAN_DE_PUBLISH) {
-			if (srv->publish.fsd)
-				sdea_ctrl |= NAN_SDEA_CTRL_FSD_REQ;
-			if (srv->publish.fsd_gas)
-				sdea_ctrl |= NAN_SDEA_CTRL_FSD_GAS;
-			if (srv->gtk_required)
-				sdea_ctrl |= NAN_SDEA_CTRL_GTK_REQ;
-			if (srv->data_path) {
-				sdea_ctrl |= NAN_SDEA_CTRL_DATA_PATH_REQ;
-				if (srv->cipher_suites_list &&
-				    srv->security_required)
-					sdea_ctrl |= NAN_SDEA_CTRL_SECURITY_REQ;
+	if (sdea_len) {
+		wpabuf_put_u8(buf, NAN_ATTR_SDEA);
+		wpabuf_put_le16(buf, sdea_len);
+		wpabuf_put_u8(buf, srv->id); /* Instance ID */
+		wpabuf_put_le16(buf, sdea_ctrl);
+		if (sdea_ctrl & NAN_SDEA_CTRL_RANGE_LIMIT) {
+			u16 ingress = 0;
+			u16 egress = 0;
+			if (srv->type == NAN_DE_PUBLISH) {
+				ingress = srv->publish.ingress_distance_cm;
+				egress = srv->publish.egress_distance_cm;
+			} else if (srv->type == NAN_DE_SUBSCRIBE) {
+				ingress = srv->subscribe.ingress_distance_cm;
+				egress = srv->subscribe.egress_distance_cm;
 			}
-			if (srv->publish.proximity_ranging) {
-				sdea_ctrl |= NAN_SDEA_CTRL_RANGING_REQ;
-				sdea_ctrl |= NAN_SDEA_CTRL_RANGE_LIMIT;
-			}
-		} else if (srv->type == NAN_DE_SUBSCRIBE) {
-			if (srv->subscribe.proximity_ranging) {
-				sdea_ctrl |= NAN_SDEA_CTRL_RANGING_REQ;
-				sdea_ctrl |= NAN_SDEA_CTRL_RANGE_LIMIT;
-			}
+			wpabuf_put_le16(buf, ingress);
+			wpabuf_put_le16(buf, egress);
 		}
-
-		if (sdea_ctrl || ssi) {
-			wpabuf_put_u8(buf, NAN_ATTR_SDEA);
-			wpabuf_put_le16(buf, sdea_len);
-			wpabuf_put_u8(buf, srv->id); /* Instance ID */
-			wpabuf_put_le16(buf, sdea_ctrl);
-			if (ssi) {
-				wpabuf_put_le16(buf, 4 + wpabuf_len(ssi));
-				wpabuf_put_be24(buf, OUI_WFA);
-				wpabuf_put_u8(buf, srv->srv_proto_type);
-				wpabuf_put_buf(buf, ssi);
-			}
+		if (ssi) {
+			wpabuf_put_le16(buf, 4 + wpabuf_len(ssi));
+			wpabuf_put_be24(buf, OUI_WFA);
+			wpabuf_put_u8(buf, srv->srv_proto_type);
+			wpabuf_put_buf(buf, ssi);
 		}
 	}
 
@@ -2349,7 +2367,7 @@ int nan_de_publish(struct nan_de *de, const char *service_name,
 		   publish_id, service_name ? service_name : "Ranging");
 	srv->id = publish_id;
 	srv->is_p2p = p2p;
-	srv->is_pr = params->proximity_ranging && params->solicited;
+	srv->is_pr = params->proximity_ranging;
 	srv->close_proximity = params->close_proximity;
 	srv->pbm = params->pbm;
 	srv->gtk_required = params->gtk_required;
@@ -2628,7 +2646,7 @@ int nan_de_subscribe(struct nan_de *de, const char *service_name,
 		   subscribe_id, service_name ? service_name : "Ranging");
 	srv->id = subscribe_id;
 	srv->is_p2p = p2p;
-	srv->is_pr = params->proximity_ranging && params->active;
+	srv->is_pr = params->proximity_ranging;
 	srv->sync = params->sync;
 	srv->close_proximity = params->close_proximity;
 	srv->pbm = params->pbm;

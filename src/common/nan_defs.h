@@ -702,8 +702,9 @@ struct nan_attr_ranging_setup {
 #define NAN_FTM_PARAM_FORMAT_MASK    0x3F
 #define NAN_FTM_PARAM_FORMAT_SHIFT   15
 
-#define NAN_RANGING_INDICATE_INGRESS BIT(0)
-#define NAN_RANGING_INDICATE_EGRESS BIT(1)
+#define NAN_RANGING_INDICATE_CONTINUOUS BIT(0)
+#define NAN_RANGING_INDICATE_INGRESS BIT(1)
+#define NAN_RANGING_INDICATE_EGRESS BIT(2)
 
 struct nan_ranging_params {
 	u8 burst_size;
