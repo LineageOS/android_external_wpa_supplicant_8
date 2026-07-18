@@ -144,6 +144,12 @@ struct nan_publish_params {
 	/* Proximity ranging flag */
 	bool proximity_ranging;
 
+	/* Detailed Ranging Config */
+	u32 ranging_interval_ms;
+	u32 ranging_indication_type;
+	u32 ingress_distance_cm;
+	u32 egress_distance_cm;
+
 	/* Synchronized discovery */
 	bool sync;
 
@@ -222,6 +228,12 @@ struct nan_subscribe_params {
 
 	/* Proximity ranging flag */
 	bool proximity_ranging;
+
+	/* Detailed Ranging Config */
+	u32 ranging_interval_ms;
+	u32 ranging_indication_type;
+	u32 ingress_distance_cm;
+	u32 egress_distance_cm;
 
 	/* Synchronized discovery */
 	bool sync;

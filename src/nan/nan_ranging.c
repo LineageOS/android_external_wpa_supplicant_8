@@ -1,0 +1,624 @@
+/*
+ * Wi-Fi Aware - NAN Ranging
+ * Copyright (c) 2026, Google Inc. All rights reserved.
+ *
+ * This software may be distributed under the terms of the BSD license.
+ * See README for more details.
+ */
+
+#include "includes.h"
+#include "common.h"
+#include "utils/eloop.h"
+#include "utils/bitfield.h"
+#include "common/ieee802_11_common.h"
+#include "nan_i.h"
+#include "nan.h"
+
+#define NAN_RANGING_SETUP_TIMEOUT 5
+
+
+static bool nan_intersect_time_bitmap(const struct nan_time_bitmap *a,
+				      const struct nan_time_bitmap *b,
+				      struct nan_time_bitmap *res)
+{
+	int i;
+
+	if (a->duration != b->duration || a->period != b->period ||
+	    a->offset != b->offset || a->len != b->len) {
+		wpa_printf(MSG_DEBUG, "NAN: Time bitmap parameters mismatch");
+		return false;
+	}
+
+	res->duration = a->duration;
+	res->period = a->period;
+	res->offset = a->offset;
+	res->len = a->len;
+
+	for (i = 0; i < a->len; i++) {
+		res->bitmap[i] = a->bitmap[i] & b->bitmap[i];
+	}
+
+	/* Check if the intersection is non-empty */
+	for (i = 0; i < a->len; i++) {
+		if (res->bitmap[i])
+			return true;
+	}
+
+	return false;
+}
+
+
+int nan_ranging_action_build(struct nan_data *nan, struct nan_peer *peer,
+				enum nan_subtype subtype, struct wpabuf *buf)
+{
+	nan_add_ranging_attr(nan, peer, buf);
+	nan_add_ranging_setup_attr(nan, peer, buf);
+
+	if (subtype == NAN_SUBTYPE_RANGING_REQUEST) {
+		struct nan_schedule *sched = &nan->sched;
+		int req_freq = peer->ranging_setup.params.freq;
+		struct nan_chan_schedule *chan_sched = NULL;
+		int i;
+
+		for (i = 0; i < sched->n_chans; i++) {
+			if (sched->chans[i].chan.freq == req_freq) {
+				chan_sched = &sched->chans[i];
+				break;
+			}
+		}
+
+		if (chan_sched) {
+			wpa_printf(MSG_DEBUG, "NAN: Propose local availability for requested freq %d",
+				req_freq);
+			nan_add_avail_attrs(nan, sched->sequence_id,
+							sched->map_ids_bitmap,
+							NAN_AVAIL_ENTRY_CTRL_TYPE_COND,
+							1, chan_sched, buf, true);
+		} else {
+			wpa_printf(MSG_ERROR, "NAN: Requested freq %d not in local schedule during build",
+				req_freq);
+		}
+	} else if (subtype == NAN_SUBTYPE_RANGING_RESPONSE) {
+		if (peer->ranging_setup.has_committed_sched) {
+			struct nan_schedule *sched = &peer->ranging_setup.committed_sched;
+			wpa_printf(MSG_DEBUG, "NAN: Ranging Response: Add committed CRS");
+			nan_add_avail_attrs(nan, sched->sequence_id,
+						sched->map_ids_bitmap,
+						NAN_AVAIL_ENTRY_CTRL_TYPE_COMMITTED,
+						sched->n_chans, sched->chans, buf, true);
+		}
+	}
+	return 0;
+}
+
+
+int nan_ranging_negotiate_committed_range_schedule(struct nan_data *nan,
+				struct nan_peer *peer,
+				struct dl_list *peer_avail,
+				struct nan_ranging_params *params)
+{
+	struct nan_schedule *local_sched = &nan->sched;
+	struct nan_schedule *crs;
+	struct nan_avail_entry *peer_entry;
+	struct nan_chan_schedule *chosen_local_chan = NULL;
+	struct nan_avail_entry *chosen_peer_entry = NULL;
+	struct nan_time_bitmap intersected_tbm;
+	int i, k;
+	u8 local_op_class;
+	u16 local_chan_bm, local_pri_chan_bm;
+	bool found = false;
+
+	wpa_printf(MSG_DEBUG, "NAN: Negotiating CRS with peer " MACSTR, MAC2STR(peer->nmi_addr));
+
+	/* First pass: prefer 5 GHz (Op Class 128) */
+	for (i = 0; i < local_sched->n_chans; i++) {
+		struct nan_chan_schedule *local_chan = &local_sched->chans[i];
+		if (nan_get_chan_bm(nan, &local_chan->chan, &local_op_class,
+				&local_chan_bm, &local_pri_chan_bm) != 0)
+			continue;
+
+		if (local_op_class != 128)
+			continue;
+
+		dl_list_for_each(peer_entry, peer_avail, struct nan_avail_entry, list) {
+			if (peer_entry->band_chan_type != NAN_TYPE_CHANNEL)
+				continue;
+
+			for (k = 0; k < peer_entry->n_band_chan; k++) {
+				struct nan_chan_entry *peer_chan = &peer_entry->band_chan[k].u.chan;
+				if (peer_chan->op_class == local_op_class &&
+				    (le_to_host16(peer_chan->chan_bitmap) & local_chan_bm)) {
+					if (nan_intersect_time_bitmap(&peer_entry->tbm,
+							&local_chan->committed, &intersected_tbm) ||
+					    nan_intersect_time_bitmap(&peer_entry->tbm,
+							&local_chan->conditional, &intersected_tbm)) {
+						chosen_local_chan = local_chan;
+						chosen_peer_entry = peer_entry;
+						found = true;
+						break;
+					}
+				}
+			}
+			if (found)
+				break;
+		}
+		if (found)
+			break;
+	}
+
+	/* Second pass: fallback to 2.4 GHz (Op Class 81) */
+	if (!found) {
+		for (i = 0; i < local_sched->n_chans; i++) {
+			struct nan_chan_schedule *local_chan = &local_sched->chans[i];
+			if (nan_get_chan_bm(nan, &local_chan->chan, &local_op_class,
+					&local_chan_bm, &local_pri_chan_bm) != 0)
+				continue;
+
+			if (local_op_class != 81)
+				continue;
+
+			dl_list_for_each(peer_entry, peer_avail, struct nan_avail_entry, list) {
+				if (peer_entry->band_chan_type != NAN_TYPE_CHANNEL)
+					continue;
+
+				for (k = 0; k < peer_entry->n_band_chan; k++) {
+					struct nan_chan_entry *peer_chan = &peer_entry->band_chan[k].u.chan;
+					if (peer_chan->op_class == local_op_class &&
+					    (le_to_host16(peer_chan->chan_bitmap) & local_chan_bm)) {
+						if (nan_intersect_time_bitmap(&peer_entry->tbm,
+								&local_chan->committed, &intersected_tbm) ||
+						    nan_intersect_time_bitmap(&peer_entry->tbm,
+								&local_chan->conditional, &intersected_tbm)) {
+							chosen_local_chan = local_chan;
+							chosen_peer_entry = peer_entry;
+							found = true;
+							break;
+						}
+					}
+				}
+				if (found)
+					break;
+			}
+			if (found)
+				break;
+		}
+	}
+
+	if (!found) {
+		wpa_printf(MSG_DEBUG, "NAN: No common ranging schedule found");
+		return -1;
+	}
+
+	/* Populate committed_sched */
+	crs = &peer->ranging_setup.committed_sched;
+	os_memset(crs, 0, sizeof(*crs));
+	crs->sequence_id = local_sched->sequence_id;
+	crs->map_ids_bitmap = local_sched->map_ids_bitmap;
+	crs->n_chans = 1;
+	crs->chans[0].chan = chosen_local_chan->chan;
+	crs->chans[0].committed = intersected_tbm;
+	peer->ranging_setup.has_committed_sched = true;
+
+	/* Update params */
+	params->freq = chosen_local_chan->chan.freq;
+	if (params->freq == 5745) {
+		params->channel = 149;
+		params->op_class = 128;
+		params->bw = 80;
+	} else if (params->freq == 2437) {
+		params->channel = 6;
+		params->op_class = 81;
+		params->bw = 20;
+	} else {
+		/* Fallback defaults */
+		params->channel = 149;
+		params->op_class = 128;
+		params->bw = 80;
+	}
+
+	wpa_printf(MSG_DEBUG, "NAN: Negotiated CRS: freq=%d, channel=%d, op_class=%d",
+		   params->freq, params->channel, params->op_class);
+	return 0;
+}
+
+
+int nan_action_rx_ranging(struct nan_data *nan, struct nan_peer *peer,
+				struct nan_msg *msg)
+{
+	struct nan_attrs *attrs = &msg->attrs;
+	struct nan_ranging_params negotiated_params;
+	struct nan_peer_info peer_info;
+	u8 status = 0; /* 0: Accept */
+	u8 reason = 0;
+
+	wpa_printf(MSG_DEBUG, "NAN: Rx Ranging NAF subtype %u", msg->oui_subtype);
+
+	os_memset(&negotiated_params, 0, sizeof(negotiated_params));
+	if (msg->oui_subtype == NAN_SUBTYPE_RANGING_REQUEST) {
+		struct nan_attr_ranging_setup *setup;
+		u8 type;
+
+		if (!attrs->ranging_setup) {
+			wpa_printf(MSG_DEBUG, "NAN: Ranging Request missing Setup attribute");
+			return -1;
+		}
+
+		setup = (struct nan_attr_ranging_setup *)attrs->ranging_setup;
+
+		if (peer->ranging_setup.state != NAN_RANGING_STATE_IDLE) {
+			if (peer->ranging_setup.state == NAN_RANGING_STATE_RESP_SENT &&
+			    setup->dialog_token == peer->ranging_setup.dialog_token) {
+				wpa_printf(MSG_DEBUG, "NAN: Rx duplicate Ranging Request from " MACSTR
+							", re-sending response", MAC2STR(peer->nmi_addr));
+				eloop_cancel_timeout(nan_ranging_state_timeout, nan, peer);
+				eloop_register_timeout(NAN_RANGING_SETUP_TIMEOUT, 0,
+						       nan_ranging_state_timeout, nan, peer);
+				nan_action_send(nan, peer, NAN_SUBTYPE_RANGING_RESPONSE);
+				return 0;
+			}
+			wpa_printf(MSG_DEBUG, "NAN: Rx Ranging Request from " MACSTR
+						" while in state %d, ignoring", MAC2STR(peer->nmi_addr),
+						peer->ranging_setup.state);
+			return -1;
+		}
+
+		type = setup->type_and_status & NAN_RANGING_SETUP_TYPE_MASK;
+		if (type != NAN_RANGING_SETUP_TYPE_REQUEST) {
+			wpa_printf(MSG_DEBUG, "NAN: Invalid setup type %u in Ranging Request", type);
+			return -1;
+		}
+
+		wpa_printf(MSG_DEBUG, "NAN: Ranging Request received, dialog token %u",
+			setup->dialog_token);
+
+		if (!nan->cfg->ranging_negotiated) {
+			wpa_printf(MSG_DEBUG, "NAN: Ranging not supported (no callback)");
+			status = 1; /* Reject */
+			reason = NAN_REASON_UNSPECIFIED_REASON;
+		}
+
+		/* Parse FTM parameters if present */
+		if (setup->ranging_control & NAN_RANGING_SETUP_CTRL_FTM_PARAMS_PRESENT) {
+			if (attrs->ranging_setup_len < sizeof(*setup) + 3) {
+				wpa_printf(MSG_DEBUG, "NAN: Ranging Setup attr too short for FTM params");
+				status = 1;
+				reason = NAN_REASON_INVALID_PARAMETERS;
+			} else {
+				u8 *ftm_ptr = (u8 *)(setup + 1);
+				u32 ftm_val = ftm_ptr[0] | (ftm_ptr[1] << 8) | (ftm_ptr[2] << 16);
+
+				u8 max_burst_duration =
+					(ftm_val >> NAN_FTM_PARAM_DURATION_SHIFT) & NAN_FTM_PARAM_DURATION_MASK;
+				u8 min_delta_ftm =
+					(ftm_val >> NAN_FTM_PARAM_DELTA_SHIFT) & NAN_FTM_PARAM_DELTA_MASK;
+				u8 max_ftms_per_burst =
+					(ftm_val >> NAN_FTM_PARAM_FTMS_SHIFT) & NAN_FTM_PARAM_FTMS_MASK;
+				u8 ftm_format_bw =
+					(ftm_val >> NAN_FTM_PARAM_FORMAT_SHIFT) & NAN_FTM_PARAM_FORMAT_MASK;
+
+				wpa_printf(MSG_DEBUG,
+					"NAN: Rx FTM Params: duration=%u, delta=%u, ftms=%u, format=%u",
+					max_burst_duration, min_delta_ftm, max_ftms_per_burst, ftm_format_bw);
+
+				negotiated_params.burst_size = max_ftms_per_burst;
+				negotiated_params.burst_duration = max_burst_duration;
+				negotiated_params.min_delta_ftm = min_delta_ftm;
+			}
+		} else {
+			negotiated_params.burst_size = 0;
+		}
+
+		/* Parse Peer's Availability and negotiate CRS */
+		os_memset(&peer_info, 0, sizeof(peer_info));
+		dl_list_init(&peer_info.avail_entries);
+
+		peer->ranging_setup.has_committed_sched = false;
+
+		if (status == 0) {
+			if (nan_avail_info(nan, peer, attrs, &peer_info) == 0) {
+				if (nan_ranging_negotiate_committed_range_schedule(nan,
+						peer, &peer_info.avail_entries, &negotiated_params) != 0) {
+					wpa_printf(MSG_DEBUG, "NAN: CRS negotiation failed, rejecting ranging");
+					status = 1; /* Reject */
+					reason = NAN_REASON_RANGING_SCHED_NOT_ACCEPT;
+				}
+			} else {
+				wpa_printf(MSG_DEBUG, "NAN: Failed to parse peer availability, rejecting ranging");
+				status = 1;
+				reason = NAN_REASON_INVALID_PARAMETERS;
+			}
+		}
+		nan_peer_flush_avail(&peer_info);
+
+		/* Set state to RESP_SENT and populate parameters */
+		peer->ranging_setup.state = NAN_RANGING_STATE_RESP_SENT;
+		peer->ranging_setup.dialog_token = setup->dialog_token;
+		peer->ranging_setup.status = status;
+		peer->ranging_setup.reason = reason;
+		peer->ranging_setup.params = negotiated_params;
+
+		/* Send the response (will include the CRS Availability Attribute
+		 * if has_committed_sched is true)
+		 */
+		nan_action_send(nan, peer, NAN_SUBTYPE_RANGING_RESPONSE);
+
+		if (status == 0) {
+			eloop_register_timeout(NAN_RANGING_SETUP_TIMEOUT, 0,
+					       nan_ranging_state_timeout, nan, peer);
+			if (nan->cfg->ranging_negotiated) {
+				nan->cfg->ranging_negotiated(nan->cfg->cb_ctx, peer->nmi_addr,
+							     false /* is_initiator */,
+							     &peer->ranging_setup.params);
+			}
+		} else {
+			peer->ranging_setup.state = NAN_RANGING_STATE_IDLE;
+		}
+
+	} else if (msg->oui_subtype == NAN_SUBTYPE_RANGING_RESPONSE) {
+		struct nan_attr_ranging_setup *setup;
+		u8 type;
+		u8 resp_status;
+
+		if (!attrs->ranging_setup) {
+			wpa_printf(MSG_DEBUG, "NAN: Ranging Response missing Setup attribute");
+			return -1;
+		}
+
+		setup = (struct nan_attr_ranging_setup *)attrs->ranging_setup;
+
+		if (peer->ranging_setup.state != NAN_RANGING_STATE_REQ_SENT) {
+			wpa_printf(MSG_DEBUG, "NAN: Unsolicited Ranging Response from " MACSTR
+					" (state=%d), ignoring", MAC2STR(peer->nmi_addr),
+					peer->ranging_setup.state);
+			return -1;
+		}
+
+		eloop_cancel_timeout(nan_ranging_state_timeout, nan, peer);
+
+		if (setup->dialog_token != peer->ranging_setup.dialog_token) {
+			wpa_printf(MSG_DEBUG,
+				"NAN: Ranging Response token mismatch (rx %u, expected %u), ignoring",
+				setup->dialog_token, peer->ranging_setup.dialog_token);
+			return -1;
+		}
+
+		type = setup->type_and_status & NAN_RANGING_SETUP_TYPE_MASK;
+		if (type != NAN_RANGING_SETUP_TYPE_RESPONSE) {
+			wpa_printf(MSG_DEBUG, "NAN: Invalid setup type %u in Ranging Response", type);
+			return -1;
+		}
+
+		resp_status =
+			(setup->type_and_status & NAN_RANGING_SETUP_STATUS_MASK) >>
+			NAN_RANGING_SETUP_STATUS_SHIFT;
+		wpa_printf(MSG_DEBUG,
+			"NAN: Ranging Response received, dialog token %u, status %u, reason %u",
+			setup->dialog_token, resp_status, setup->reason_code);
+
+		if (resp_status == 0) { /* Accepted */
+			if (setup->ranging_control & NAN_RANGING_SETUP_CTRL_FTM_PARAMS_PRESENT) {
+				if (attrs->ranging_setup_len < sizeof(*setup) + 3) {
+					wpa_printf(MSG_DEBUG, "NAN: Ranging Setup attr too short for FTM params");
+					return -1;
+				}
+				u8 *ftm_ptr = (u8 *)(setup + 1);
+				u32 ftm_val = ftm_ptr[0] | (ftm_ptr[1] << 8) | (ftm_ptr[2] << 16);
+
+				negotiated_params.burst_duration =
+					(ftm_val >> NAN_FTM_PARAM_DURATION_SHIFT) & NAN_FTM_PARAM_DURATION_MASK;
+				negotiated_params.min_delta_ftm =
+					(ftm_val >> NAN_FTM_PARAM_DELTA_SHIFT) & NAN_FTM_PARAM_DELTA_MASK;
+				negotiated_params.burst_size =
+					(ftm_val >> NAN_FTM_PARAM_FTMS_SHIFT) & NAN_FTM_PARAM_FTMS_MASK;
+			} else {
+				negotiated_params.burst_size = 0;
+			}
+
+			/* Parse CRS from response to get negotiated channel */
+			os_memset(&peer_info, 0, sizeof(peer_info));
+			dl_list_init(&peer_info.avail_entries);
+
+			negotiated_params.freq = 0;
+
+			if (nan_avail_info(nan, peer, attrs, &peer_info) == 0) {
+				struct nan_avail_entry *entry;
+				dl_list_for_each(entry, &peer_info.avail_entries, struct nan_avail_entry, list) {
+					if (entry->type == NAN_AVAIL_ENTRY_CTRL_TYPE_COMMITTED &&
+					    entry->band_chan_type == NAN_TYPE_CHANNEL &&
+					    entry->n_band_chan > 0) {
+						struct nan_chan_entry *peer_chan = &entry->band_chan[0].u.chan;
+						if (peer_chan->op_class == 128) {
+							negotiated_params.freq = 5745;
+							negotiated_params.channel = 149;
+							negotiated_params.op_class = 128;
+							negotiated_params.bw = 80;
+						} else if (peer_chan->op_class == 81) {
+							negotiated_params.freq = 2437;
+							negotiated_params.channel = 6;
+							negotiated_params.op_class = 81;
+							negotiated_params.bw = 20;
+						}
+						wpa_printf(MSG_DEBUG, "NAN: CRS parsed: freq=%d, channel=%d, op_class=%d",
+							   negotiated_params.freq, negotiated_params.channel,
+							   negotiated_params.op_class);
+						break;
+					}
+				}
+			} else {
+				wpa_printf(MSG_DEBUG, "NAN: Failed to parse CRS");
+			}
+			nan_peer_flush_avail(&peer_info);
+
+			if (negotiated_params.freq == 0) {
+				wpa_printf(MSG_ERROR, "NAN: Failed to negotiate common ranging channel");
+				peer->ranging_setup.state = NAN_RANGING_STATE_IDLE;
+				if (nan->cfg->ranging_negotiated) {
+					nan->cfg->ranging_negotiated(nan->cfg->cb_ctx, peer->nmi_addr,
+								     true /* is_initiator */,
+								     NULL);
+				}
+				return -1;
+			}
+
+			peer->ranging_setup.state = NAN_RANGING_STATE_RESP_RECV;
+			peer->ranging_setup.dialog_token = setup->dialog_token;
+			peer->ranging_setup.status = resp_status;
+			peer->ranging_setup.reason = setup->reason_code;
+			peer->ranging_setup.params = negotiated_params;
+
+			if (nan->cfg->ranging_negotiated) {
+				nan->cfg->ranging_negotiated(nan->cfg->cb_ctx, peer->nmi_addr,
+							     true /* is_initiator */,
+							     &peer->ranging_setup.params);
+			}
+		} else {
+			wpa_printf(MSG_DEBUG, "NAN: Ranging request rejected by peer");
+			peer->ranging_setup.state = NAN_RANGING_STATE_IDLE;
+			if (nan->cfg->ranging_negotiated) {
+				nan->cfg->ranging_negotiated(nan->cfg->cb_ctx, peer->nmi_addr,
+							     true /* is_initiator */,
+							     NULL);
+			}
+		}
+	}
+
+	return 0;
+}
+
+
+int nan_range_request(struct nan_data *nan, const u8 *peer_addr,
+				struct nan_ranging_params *params)
+{
+	struct nan_peer *peer;
+	struct nan_schedule *sched = &nan->sched;
+	int i;
+	bool freq_found = false;
+
+	wpa_printf(MSG_DEBUG, "NAN: Range request to " MACSTR " requested freq=%d",
+		   MAC2STR(peer_addr), params->freq);
+
+	if (params->freq == 0) {
+		/* Choose the first 5 GHz channel if available, otherwise first 2.4 GHz */
+		int fallback_24 = 0;
+		for (i = 0; i < sched->n_chans; i++) {
+			if (sched->chans[i].chan.freq == 5745) {
+				params->freq = 5745;
+				params->channel = 149;
+				params->op_class = 128;
+				params->bw = 80;
+				freq_found = true;
+				break;
+			}
+			if (sched->chans[i].chan.freq == 2437) {
+				fallback_24 = 2437;
+			}
+		}
+		if (!freq_found && fallback_24) {
+			params->freq = 2437;
+			params->channel = 6;
+			params->op_class = 81;
+			params->bw = 20;
+			freq_found = true;
+		}
+		if (!freq_found) {
+			wpa_printf(MSG_DEBUG,
+				"NAN: No usable channel found in local schedule for default ranging");
+			return -1;
+		}
+	} else {
+		/* Check if the requested frequency is in our local schedule */
+		for (i = 0; i < sched->n_chans; i++) {
+			if (sched->chans[i].chan.freq == params->freq) {
+				freq_found = true;
+				if (!params->channel || !params->op_class || !params->bw) {
+					if (params->freq == 5745) {
+						params->channel = 149;
+						params->op_class = 128;
+						params->bw = 80;
+					} else if (params->freq == 2437) {
+						params->channel = 6;
+						params->op_class = 81;
+						params->bw = 20;
+					} else {
+						/* Fallback defaults based on frequency */
+						if (params->freq >= 5170) {
+							params->channel = 149;
+							params->op_class = 128;
+							params->bw = sched->chans[i].chan.bandwidth ?
+								sched->chans[i].chan.bandwidth : 80;
+						} else {
+							params->channel = 6;
+							params->op_class = 81;
+							params->bw = sched->chans[i].chan.bandwidth ?
+								sched->chans[i].chan.bandwidth : 20;
+						}
+					}
+				}
+				break;
+			}
+		}
+	}
+
+	if (!freq_found) {
+		wpa_printf(MSG_DEBUG, "NAN: Requested freq %d not in local schedule",
+			   params->freq);
+		return -1;
+	}
+
+	peer = nan_get_peer(nan, peer_addr);
+	if (!peer) {
+		wpa_printf(MSG_DEBUG, "NAN: Peer " MACSTR " not found for ranging",
+			   MAC2STR(peer_addr));
+		return -1;
+	}
+
+	peer->ranging_setup.state = NAN_RANGING_STATE_REQ_SENT;
+	peer->ranging_setup.dialog_token = ++nan->next_dialog_token;
+	peer->ranging_setup.params = *params;
+
+	if (nan_action_send(nan, peer, NAN_SUBTYPE_RANGING_REQUEST)) {
+		wpa_printf(MSG_DEBUG, "NAN: Failed to send Ranging Request NAF");
+		peer->ranging_setup.state = NAN_RANGING_STATE_IDLE;
+		return -1;
+	}
+
+	eloop_register_timeout(NAN_RANGING_SETUP_TIMEOUT, 0,
+			       nan_ranging_state_timeout, nan, peer);
+
+	return 0;
+}
+
+
+void nan_ranging_state_timeout(void *eloop_ctx, void *timeout_ctx)
+{
+	struct nan_data *nan = eloop_ctx;
+	struct nan_peer *peer = timeout_ctx;
+	bool is_initiator;
+
+	wpa_printf(MSG_DEBUG, "NAN: Ranging timeout expired: " MACSTR,
+		   MAC2STR(peer->nmi_addr));
+
+	if (peer->ranging_setup.state != NAN_RANGING_STATE_REQ_SENT &&
+	    peer->ranging_setup.state != NAN_RANGING_STATE_RESP_SENT)
+		return;
+
+	is_initiator = peer->ranging_setup.state == NAN_RANGING_STATE_REQ_SENT;
+
+	wpa_printf(MSG_DEBUG, "NAN: Resetting ranging state from %d to IDLE on timeout",
+		   peer->ranging_setup.state);
+	peer->ranging_setup.state = NAN_RANGING_STATE_IDLE;
+
+	if (nan->cfg->ranging_negotiated) {
+		nan->cfg->ranging_negotiated(nan->cfg->cb_ctx, peer->nmi_addr,
+					     is_initiator, NULL);
+	}
+}
+
+
+void nan_ranging_complete(struct nan_data *nan, struct nan_peer *peer)
+{
+	wpa_printf(MSG_DEBUG, "NAN: Ranging complete for " MACSTR ", cancel timeout",
+		   MAC2STR(peer->nmi_addr));
+	eloop_cancel_timeout(nan_ranging_state_timeout, nan, peer);
+	peer->ranging_setup.state = NAN_RANGING_STATE_IDLE;
+}

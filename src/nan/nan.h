@@ -802,6 +802,17 @@ struct nan_config {
 	 * @peer_nmi: Peer NMI address
 	 */
 	void (*schedule_changed)(void *ctx, const u8 *peer_nmi);
+
+	/**
+	 * ranging_negotiated - Notify about negotiated NAN ranging parameters
+	 * @ctx: Callback context from cb_ctx
+	 * @peer_addr: MAC address of the peer device
+	 * @is_initiator: true if local device is the ranging initiator, false otherwise
+	 * @negotiated_params: Negotiated ranging parameters
+	 */
+	void (*ranging_negotiated)(void *ctx, const u8 *peer_addr,
+				   bool is_initiator,
+				   struct nan_ranging_params *negotiated_params);
 };
 
 struct nan_data * nan_init(const struct nan_config *cfg);

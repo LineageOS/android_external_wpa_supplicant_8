@@ -243,6 +243,26 @@ int nan_parse_attrs(struct nan_data *nan, const u8 *data, size_t len,
 			attrs->ndpe = pos;
 			attrs->ndpe_len = attr_len;
 			break;
+		case NAN_ATTR_RANGING:
+			if (attr_len < sizeof(struct nan_attr_ranging))
+				break;
+			attrs->ranging = pos;
+			attrs->ranging_len = attr_len;
+			break;
+		case NAN_ATTR_RANGING_INFO:
+			attrs->ranging_info = pos;
+			attrs->ranging_info_len = attr_len;
+			break;
+		case NAN_ATTR_RANGING_SETUP:
+			if (attr_len < sizeof(struct nan_attr_ranging_setup))
+				break;
+			attrs->ranging_setup = pos;
+			attrs->ranging_setup_len = attr_len;
+			break;
+		case NAN_ATTR_FTM_RANGING_REPORT:
+			attrs->ftm_ranging_report = pos;
+			attrs->ftm_ranging_report_len = attr_len;
+			break;
 		case NAN_ATTR_MASTER_INDICATION:
 		case NAN_ATTR_CLUSTER:
 		case NAN_ATTR_NAN_ATTR_SERVICE_ID_LIST:
@@ -255,11 +275,7 @@ int nan_parse_attrs(struct nan_data *nan, const u8 *data, size_t len,
 		case NAN_ATTR_FURTHER_NAN_SD:
 		case NAN_ATTR_FURTHER_AVAIL_MAP:
 		case NAN_ATTR_COUNTRY_CODE:
-		case NAN_ATTR_RANGING:
 		case NAN_ATTR_CLUSTER_DISCOVERY:
-		case NAN_ATTR_RANGING_INFO:
-		case NAN_ATTR_RANGING_SETUP:
-		case NAN_ATTR_FTM_RANGING_REPORT:
 		case NAN_ATTR_EXT_WLAN_INFRA:
 		case NAN_ATTR_EXT_P2P_OPER:
 		case NAN_ATTR_EXT_IBSS:
@@ -2040,4 +2056,124 @@ void nan_add_kde_hdr(struct wpabuf *buf, u32 kde, size_t data_len)
 	wpabuf_put_u8(buf, WLAN_EID_VENDOR_SPECIFIC);
 	wpabuf_put_u8(buf, RSN_SELECTOR_LEN + data_len);
 	RSN_SELECTOR_PUT(wpabuf_put(buf, RSN_SELECTOR_LEN), kde);
+}
+
+
+void nan_add_ranging_attr(struct nan_data *nan, struct nan_peer *peer,
+			  struct wpabuf *buf)
+{
+	struct nan_attr_ranging *ranging;
+
+	wpa_printf(MSG_DEBUG, "NAN: Add Ranging Attribute");
+
+	/* Attribute Header: ID (1) + Length (2) */
+	wpabuf_put_u8(buf, NAN_ATTR_RANGING);
+	wpabuf_put_le16(buf, sizeof(*ranging));
+
+	ranging = wpabuf_put(buf, sizeof(*ranging));
+	if (!ranging)
+		return;
+
+	os_memcpy(ranging->peer_addr, peer->nmi_addr, ETH_ALEN);
+	/* map_control - Default value 0, protocol - FTM(1)*/
+	ranging->map_control = 0;
+	ranging->ranging_protocol = 1;
+}
+
+
+void nan_add_ranging_setup_attr(struct nan_data *nan, struct nan_peer *peer,
+				struct wpabuf *buf)
+{
+	struct nan_attr_ranging_setup *setup;
+	u16 len = sizeof(*setup);
+	u8 ctrl = 0;
+	u32 ftm_val = 0;
+	u8 *ftm_ptr;
+	bool is_resp = (peer->ranging_setup.state == NAN_RANGING_STATE_RESP_SENT);
+
+	wpa_printf(MSG_DEBUG, "NAN: Add Ranging Setup Attribute");
+
+	if (peer->ranging_setup.state == NAN_RANGING_STATE_RESP_SENT ||
+	    peer->ranging_setup.state == NAN_RANGING_STATE_REQ_SENT) {
+		ctrl |= NAN_RANGING_SETUP_CTRL_FTM_PARAMS_PRESENT;
+		len += NAN_FTM_PARAM_LEN;
+	}
+
+	/* Attribute Header: ID (1) + Length (2) */
+	wpabuf_put_u8(buf, NAN_ATTR_RANGING_SETUP);
+	wpabuf_put_le16(buf, len);
+
+	setup = wpabuf_put(buf, sizeof(*setup));
+	if (!setup)
+		return;
+
+	setup->dialog_token = peer->ranging_setup.dialog_token;
+
+	if (peer->ranging_setup.state == NAN_RANGING_STATE_REQ_SENT) {
+		setup->type_and_status = NAN_RANGING_SETUP_TYPE_REQUEST;
+	} else if (is_resp) {
+		setup->type_and_status = NAN_RANGING_SETUP_TYPE_RESPONSE;
+		setup->type_and_status |=
+			(peer->ranging_setup.status << NAN_RANGING_SETUP_STATUS_SHIFT);
+	} else {
+		/* Termination? */
+		setup->type_and_status = NAN_RANGING_SETUP_TYPE_TERMINATION;
+	}
+
+	setup->reason_code = peer->ranging_setup.reason;
+	setup->ranging_control = ctrl;
+
+	if (ctrl & NAN_RANGING_SETUP_CTRL_FTM_PARAMS_PRESENT) {
+		/*
+		 * IEEE 802.11-2024 Section 9.4.2.166 & 11.21.6:
+		 * - Burst Duration (Table 9-322):
+		 *     Request:  15 = No preference
+		 *     Response: 8  = 16 ms (allocated burst duration, cannot be 0 or 15)
+		 * - Min Delta FTM:
+		 *     Request:  0 = No preference (or non-zero in 100 us units)
+		 *     Response: 1 = 100 us (cannot be 0 for responding STA)
+		 * - FTMs Per Burst:
+		 *     Default 8 frames per burst (cannot be 0 for responding STA)
+		 * - Format And Bandwidth (Table 9-325):
+		 *     80 MHz -> 13 (VHT 80 MHz)
+		 *     40 MHz -> 12 (VHT 40 MHz)
+		 *     20 MHz -> 10 (VHT 20 MHz)
+		 */
+		u8 duration = peer->ranging_setup.params.burst_duration ?
+			peer->ranging_setup.params.burst_duration : (is_resp ? 8 : 15);
+		u8 delta = peer->ranging_setup.params.min_delta_ftm ?
+			peer->ranging_setup.params.min_delta_ftm : (is_resp ? 1 : 0);
+		u8 ftms = peer->ranging_setup.params.burst_size ?
+			peer->ranging_setup.params.burst_size : 8;
+		u8 format;
+
+		switch (peer->ranging_setup.params.bw) {
+		case 80:
+			format = 13; /* VHT 80 MHz */
+			break;
+		case 40:
+			format = 12; /* VHT 40 MHz */
+			break;
+		case 20:
+		default:
+			format = 10; /* VHT 20 MHz */
+			break;
+		}
+
+		ftm_val |= (duration & NAN_FTM_PARAM_DURATION_MASK) <<
+			NAN_FTM_PARAM_DURATION_SHIFT;
+		ftm_val |= (delta & NAN_FTM_PARAM_DELTA_MASK) <<
+			NAN_FTM_PARAM_DELTA_SHIFT;
+		ftm_val |= (ftms & NAN_FTM_PARAM_FTMS_MASK) <<
+			NAN_FTM_PARAM_FTMS_SHIFT;
+		ftm_val |= (format & NAN_FTM_PARAM_FORMAT_MASK) <<
+			NAN_FTM_PARAM_FORMAT_SHIFT;
+
+		ftm_ptr = wpabuf_put(buf, 3);
+		if (ftm_ptr) {
+			ftm_ptr[0] = ftm_val & 0xFF;
+			ftm_ptr[1] = (ftm_val >> 8) & 0xFF;
+			ftm_ptr[2] = (ftm_val >> 16) & 0xFF;
+		}
+	}
 }

@@ -567,6 +567,22 @@ struct nan_peer {
 
 	struct nan_ndp_setup ndp_setup;
 
+	struct {
+		enum {
+			NAN_RANGING_STATE_IDLE,
+			NAN_RANGING_STATE_REQ_SENT,
+			NAN_RANGING_STATE_REQ_RECV,
+			NAN_RANGING_STATE_RESP_SENT,
+			NAN_RANGING_STATE_RESP_RECV,
+		} state;
+		u8 dialog_token;
+		u8 status;
+		u8 reason;
+		struct nan_ranging_params params;
+		bool has_committed_sched;
+		struct nan_schedule committed_sched;
+	} ranging_setup;
+
 	struct nan_ndl *ndl;
 
 	struct nan_bootstrap bootstrap;
@@ -647,6 +663,10 @@ struct nan_attrs {
 	const u8 *npba;
 	const u8 *nira;
 	const u8 *ndpe;
+	const u8 *ranging;
+	const u8 *ranging_info;
+	const u8 *ranging_setup;
+	const u8 *ftm_ranging_report;
 
 	u16 ndp_len;
 	u16 ndl_len;
@@ -658,6 +678,10 @@ struct nan_attrs {
 	u16 npba_len;
 	u16 nira_len;
 	u16 ndpe_len;
+	u16 ranging_len;
+	u16 ranging_info_len;
+	u16 ranging_setup_len;
+	u16 ftm_ranging_report_len;
 };
 
 struct nan_msg {
@@ -846,6 +870,10 @@ int nan_configure_peer_schedule(struct nan_data *nan, struct nan_peer *peer,
 				const struct nan_schedule *local_sched);
 bool nan_is_ndpe_supported(struct nan_data *nan, const struct nan_peer *peer);
 void nan_add_kde_hdr(struct wpabuf *buf, u32 kde, size_t data_len);
+void nan_add_ranging_attr(struct nan_data *nan, struct nan_peer *peer,
+			  struct wpabuf *buf);
+void nan_add_ranging_setup_attr(struct nan_data *nan, struct nan_peer *peer,
+				struct wpabuf *buf);
 int nan_clear_peer_schedule(struct nan_data *nan, struct nan_peer *peer);
 #ifdef CONFIG_PASN
 int nan_nira_get_tag_nonce(const struct nan_config *nan, u8 *nonce, u8 *tag);
@@ -864,5 +892,21 @@ static inline void nan_pairing_deinit_peer(struct nan_peer *peer)
 {
 }
 #endif /* CONFIG_PASN */
-
+int nan_action_send(struct nan_data *nan, struct nan_peer *peer,
+			    enum nan_subtype subtype);
+int nan_avail_info(struct nan_data *nan, struct nan_peer *peer,
+			    struct nan_attrs *attrs, struct nan_peer_info *info);
+void nan_peer_flush_avail(struct nan_peer_info *info);
+int nan_ranging_action_build(struct nan_data *nan, struct nan_peer *peer,
+				enum nan_subtype subtype, struct wpabuf *buf);
+int nan_ranging_negotiate_committed_range_schedule(struct nan_data *nan,
+				struct nan_peer *peer,
+				struct dl_list *peer_avail,
+				struct nan_ranging_params *params);
+int nan_action_rx_ranging(struct nan_data *nan, struct nan_peer *peer,
+				struct nan_msg *msg);
+int nan_range_request(struct nan_data *nan, const u8 *peer_addr,
+				struct nan_ranging_params *params);
+void nan_ranging_state_timeout(void *eloop_ctx, void *timeout_ctx);
+void nan_ranging_complete(struct nan_data *nan, struct nan_peer *peer);
 #endif /* NAN_I_H */

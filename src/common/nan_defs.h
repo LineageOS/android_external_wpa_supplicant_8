@@ -661,4 +661,57 @@ struct nan_key_lifetime_kde {
 	be32 lifetime_sec;
 } STRUCT_PACKED;
 
+/* Wi-Fi Aware Ranging Attribute (ID: 0x0C) */
+struct nan_attr_ranging {
+	u8 peer_addr[ETH_ALEN];
+	u8 map_control;
+	u8 ranging_protocol;
+	/* Followed by Availability Intervals Bitmap (variable length) */
+} STRUCT_PACKED;
+
+/* Wi-Fi Aware Ranging Setup Attribute (ID: 0x1B) */
+struct nan_attr_ranging_setup {
+	u8 dialog_token;
+	u8 type_and_status;
+	u8 reason_code;
+	u8 ranging_control;
+	/* Followed by FTM Parameters (3 bytes, optional) */
+	/* Followed by Ranging Schedule Entry List (variable length, optional) */
+} STRUCT_PACKED;
+
+#define NAN_RANGING_SETUP_TYPE_MASK        0x0F
+#define NAN_RANGING_SETUP_STATUS_MASK      0xF0
+#define NAN_RANGING_SETUP_STATUS_SHIFT     4
+
+#define NAN_RANGING_SETUP_TYPE_REQUEST     0
+#define NAN_RANGING_SETUP_TYPE_RESPONSE    1
+#define NAN_RANGING_SETUP_TYPE_TERMINATION 2
+
+#define NAN_RANGING_SETUP_CTRL_REPORT_REQUIRED    BIT(0)
+#define NAN_RANGING_SETUP_CTRL_FTM_PARAMS_PRESENT BIT(1)
+#define NAN_RANGING_SETUP_CTRL_SCHED_PRESENT      BIT(2)
+
+/* FTM Parameters helpers (3 bytes / 24 bits) */
+#define NAN_FTM_PARAM_LEN            3
+#define NAN_FTM_PARAM_DURATION_MASK  0x0F
+#define NAN_FTM_PARAM_DURATION_SHIFT 0
+#define NAN_FTM_PARAM_DELTA_MASK     0x3F
+#define NAN_FTM_PARAM_DELTA_SHIFT    4
+#define NAN_FTM_PARAM_FTMS_MASK      0x1F
+#define NAN_FTM_PARAM_FTMS_SHIFT     10
+#define NAN_FTM_PARAM_FORMAT_MASK    0x3F
+#define NAN_FTM_PARAM_FORMAT_SHIFT   15
+
+struct nan_ranging_params {
+	u8 burst_size;
+	u8 burst_duration;
+	u8 min_delta_ftm;
+	u8 num_bursts_exp;
+	u16 burst_period;
+	u8 channel;
+	u8 op_class;
+	int freq;
+	int bw;
+};
+
 #endif /* NAN_DEFS_H */
