@@ -4691,8 +4691,15 @@ wpas_nan_de_discovery_result(void *ctx, struct nan_discovery_result *res,
 		params.bw = res->ranging_bw;
 
 		if (nan_range_request(wpa_s->nan, res->peer_addr, &params) < 0) {
-			wpa_printf(MSG_ERROR, "NAN: Failed to trigger ranging,"
-				" fallback to immediate notification");
+			if (res->ranging_indication_type == 0) {
+				wpa_printf(MSG_ERROR,"NAN: Failed to trigger ranging,"
+					" fallback to immediate notification for non-geofenced discovery");
+			} else {
+				wpa_printf(MSG_ERROR, "NAN: Failed to trigger ranging,"
+					" discard match for geofenced discovery (indication_type=%u)",
+					res->ranging_indication_type);
+				return;
+			}
 		} else {
 			wpa_printf(MSG_DEBUG, "NAN: Ranging triggered for peer " MACSTR
 				   ", delaying discovery notification",
@@ -4937,9 +4944,15 @@ void wpas_nan_de_ranging_negotiated(void *ctx, const u8 *peer_addr,
 			   MAC2STR(peer_addr));
 		pending = wpas_nan_find_pending_discovery(wpa_s, peer_addr);
 		if (pending) {
-			wpa_printf(MSG_DEBUG,
-				   "NAN: Ranging negotiation failed, sending fallback notification");
-			wpas_nan_notify_pending_discovery(wpa_s, pending, 0, 0);
+			if (pending->ranging_indication_type == 0) {
+				wpa_printf(MSG_DEBUG, "NAN: Ranging negotiation failed,"
+					" sending fallback notification for non-geofenced discovery");
+				wpas_nan_notify_pending_discovery(wpa_s, pending, 0, 0);
+			} else {
+				wpa_printf(MSG_ERROR, "NAN: Ranging negotiation failed,"
+					" discarding match for geofenced discovery (indication_type=%u)",
+					pending->ranging_indication_type);
+			}
 			dl_list_del(&pending->list);
 			os_free(pending->ssi);
 			os_free(pending->match_filter);
