@@ -46,6 +46,7 @@
 #define DEFAULT_DISASSOC_IMMINENT_RSSI_THRESHOLD -75
 #define DEFAULT_OCE_SUPPORT OCE_STA
 #define DEFAULT_EXTENDED_KEY_ID 0
+#define DEFAULT_NAN_RANGING_SUPPORTED 0
 #define DEFAULT_BTM_OFFLOAD 0
 #define DEFAULT_SCAN_RES_VALID_FOR_CONNECT 5
 #define DEFAULT_MLD_CONNECT_BAND_PREF MLD_CONNECT_BAND_PREF_AUTO
@@ -2001,6 +2002,19 @@ struct wpa_config {
 	 * configuration file.
 	 */
 	int use_priv_cmd_mbo_cell_status;
+	/**
+	 * nan_ranging_supported - Whether NAN ranging is supported
+	 *
+	 * 0: NAN ranging is not supported (default)
+	 * 1: NAN ranging is supported
+	 *
+	 * When enabled, wpa_supplicant performs NAN ranging negotiation (schedule
+	 * and channel parameters) during Aware discovery and coordinates peer
+	 * measurement setup. Requires driver support for Peer Measurement (PMSR).
+	 * In future implementation with ranging offload, this parameter will be
+	 * a no-op and active only for non-offload Supplicant based ranging.
+	 */
+	int nan_ranging_supported;
 };
 
 
