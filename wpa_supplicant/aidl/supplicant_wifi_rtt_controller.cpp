@@ -201,10 +201,24 @@ SupplicantWifiRttController::getCapabilitiesInternal()
 	}
 
 	RttCapabilities capabilities;
-	// TODO(b/545905331): check `wpa_s->conf->nan_ranging_supported` for
-	// aware request based ranging capability, and assign AWARE_RANGING to
-	// supportedRangingTypes.
-	if (wpa_global_->pr != nullptr && wpa_global_->pr->cfg != nullptr) {
+	capabilities.supportedRangingTypes = 0;
+
+	bool nan_ranging = ((wpa_s->drv_flags2 & WPA_DRIVER_FLAGS2_SUPPORT_NAN) &&
+						(wpa_s->driver->start_peer_measurement != nullptr) &&
+						(wpa_s->conf->nan_ranging_supported));
+
+	wpa_printf(MSG_DEBUG, "drv_flag:0x%llx start_peer:%p nan_ranging_supported:%d nan_ranging:%d",
+				(unsigned long long) wpa_s->drv_flags2,
+				wpa_s->driver->start_peer_measurement,
+				wpa_s->conf->nan_ranging_supported, nan_ranging);
+
+	if (nan_ranging) {
+		capabilities.supportedRangingTypes |=
+			RttCapabilities::SupportedRangingTypeMask::AWARE_RANGING;
+	}
+
+	if (wpa_global_->pr != nullptr && wpa_global_->pr->cfg != nullptr &&
+	    capa.ranging_type.pd_support) {
 		capabilities.supportedRangingTypes |=
 			RttCapabilities::SupportedRangingTypeMask::PROXIMITY_RANGING;
 		capabilities.prDeviceInfo.emplace();
@@ -218,7 +232,7 @@ SupplicantWifiRttController::getCapabilitiesInternal()
 		capabilities.prDeviceInfo->minAllowedRangingIntervalNtbMs =
 			wpa_global_->pr->cfg->ntb_min_ranging_interval;
 		// MAC randomization is set to true by default, since mac_randomization flag is not advertised
-		// to shim layer. If mac randomizationn on connected STA is not supported, the raning request
+		// to shim layer. If mac randomization on connected STA is not supported, the ranging request
 		// will fail at wdev creation.
 		capabilities.prDeviceInfo->isConnectedMacRandomizationSupported = true;
 		capabilities.prDeviceInfo->isConcurrentIStaRStaOperationSupported =
@@ -259,6 +273,8 @@ SupplicantWifiRttController::getCapabilitiesInternal()
 		capabilities.prDeviceInfo->protocolInfo->maxNumRxAntennas =
 			wpa_global_->pr->cfg->max_rx_antenna;
 	}
+	wpa_printf(MSG_DEBUG, "capabilities.supportedRangingTypes:%d",
+		capabilities.supportedRangingTypes);
 	return {capabilities, ndk::ScopedAStatus::ok()};
 }
 
@@ -430,7 +446,7 @@ ndk::ScopedAStatus SupplicantWifiRttController::rangeRequestInternal(
 	}
 
 	if (validateRttConfig(rttConfigs) < 0) {
-		wpa_printf(MSG_ERROR, "Validation of RttConfig faiiled");
+		wpa_printf(MSG_ERROR, "Validation of RttConfig failed");
 		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
 	}
 
@@ -443,15 +459,34 @@ ndk::ScopedAStatus SupplicantWifiRttController::rangeRequestInternal(
 		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
 	}
 
+	if (!rttConfig.pdConfig.has_value()) {
+		wpa_printf(MSG_ERROR, "ProximityRangingConfig is missing for ranging request");
+		return createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID);
+	}
+
 	current_cmd_id_ = cmdId;
 
 	struct pr_pasn_ranging_params params;
+	os_memset(&params, 0, sizeof(params));
 	const ProximityRangingConfig& pdConfig = rttConfig.pdConfig.value();
-	const RttSecureConfig& secureConfig = rttConfig.secureConfig.value();
 	std::copy(rttConfig.addr.begin(), rttConfig.addr.end(),
 		params.peer_addr);
+	bool enableSecureHeLtf = false;
+	if (rttConfig.secureConfig.has_value()) {
+		const RttSecureConfig& secureConfig = rttConfig.secureConfig.value();
+		enableSecureHeLtf = secureConfig.enableSecureHeLtf;
+		params.auth_mode = convertKeyMgmtMaskToAuthMode(secureConfig.pasnConfig.baseAkm,
+			secureConfig.pasnConfig.pmk.has_value(),
+			secureConfig.pasnConfig.passphrase.has_value());
+		if (params.auth_mode < 0) {
+			wpa_printf(MSG_ERROR, "Invalid KeyMgmtMask in SecureConfig");
+			return createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID);
+		}
+	} else {
+		params.auth_mode = PR_PASN_AUTH_MODE_PASN;
+	}
 	params.ranging_type = convertRttTypeToRangingType(rttConfig.type,
-		secureConfig.enableSecureHeLtf);
+		enableSecureHeLtf);
 	if (params.ranging_type == 0) {
 		wpa_printf(MSG_ERROR, "Invalid RttType in RttConfig");
 		return createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID);
@@ -480,12 +515,6 @@ ndk::ScopedAStatus SupplicantWifiRttController::rangeRequestInternal(
 		wpa_printf(MSG_ERROR, "Invalid RangingServiceRole in RttConfig");
 		return createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID);
 	}
-	params.auth_mode = convertKeyMgmtMaskToAuthMode(secureConfig.pasnConfig.baseAkm,
-		secureConfig.pasnConfig.pmk.has_value(), secureConfig.pasnConfig.passphrase.has_value());
-	if (params.auth_mode < 0) {
-		wpa_printf(MSG_ERROR, "Invalid KeyMgmtMask in SecureConfig");
-		return createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID);
-	}
 	params.freq = pdConfig.discoveryChannelFrequencyMhz;
 	params.ranging_timeout = pdConfig.continuousRangingSessionTimeMillis;
 	params.pr_pasn_status = PASN_STATUS_SUCCESS;
@@ -493,6 +522,7 @@ ndk::ScopedAStatus SupplicantWifiRttController::rangeRequestInternal(
 		params.src_addr);
 	params.pasn_role = params.ranging_role == PR_ISTA_SUPPORT ? PR_ROLE_PASN_INITIATOR
 		 : PR_ROLE_PASN_RESPONDER;
+
 
 	/* EDCA parameters */
 	params.burst_period = pdConfig.continuousRangingIntervalMillis;
@@ -536,9 +566,11 @@ ndk::ScopedAStatus SupplicantWifiRttController::rangeRequestInternal(
 		params.ftms_per_burst = rttConfig.numFramesPerBurst;
 	}
 
-	if (!setPasnSecureConfig(secureConfig, &params)) {
-		wpa_printf(MSG_ERROR, "Failed to set PASN secure config");
-		return createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID);
+	if (rttConfig.secureConfig.has_value()) {
+		if (!setPasnSecureConfig(rttConfig.secureConfig.value(), &params)) {
+			wpa_printf(MSG_ERROR, "Failed to set PASN secure config");
+			return createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID);
+		}
 	}
 	if (wpas_pr_pasn_trigger(wpa_s, &params) < 0) {
 		wpa_printf(MSG_ERROR, "Failed to trigger PASN");
