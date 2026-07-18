@@ -56,10 +56,10 @@ struct nl80211_global {
 	/* Dedicated socket for NAN interface creation and events */
 	struct nl_sock *nl_nan;
 #endif /* CONFIG_NAN */
-#ifdef CONFIG_PR
-	/* Dedicated socket for PR peer measurement commands and events */
+#if defined(CONFIG_PR) || defined(CONFIG_NAN)
+	/* Dedicated socket for PR/NAN peer measurement commands and events */
 	struct nl_sock *nl_pr;
-#endif /* CONFIG_PR */
+#endif /* CONFIG_PR || CONFIG_NAN */
 };
 
 struct nl80211_wiphy_data {

@@ -758,6 +758,10 @@ wpa_drv_pd_stop(struct wpa_supplicant *wpa_s)
 	wpa_s->driver->pd_stop(wpa_s->drv_priv);
 }
 
+#endif /* CONFIG_PR */
+
+#if defined(CONFIG_PR) || defined(CONFIG_NAN)
+
 static inline int
 wpa_drv_start_peer_measurement(struct wpa_supplicant *wpa_s, const u8 *peer,
 			       int freq, u8 channel, int bw,
@@ -778,7 +782,7 @@ wpa_drv_stop_peer_measurement(struct wpa_supplicant *wpa_s)
 	wpa_s->driver->stop_peer_measurement(wpa_s->drv_priv);
 }
 
-#endif /* CONFIG_PR */
+#endif /* CONFIG_PR || CONFIG_NAN */
 
 static inline int wpa_drv_vendor_cmd(struct wpa_supplicant *wpa_s,
 				     int vendor_id, int subcmd, const u8 *data,

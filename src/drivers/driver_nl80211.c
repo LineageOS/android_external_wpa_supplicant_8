@@ -16666,8 +16666,9 @@ static void nl80211_pd_stop(void *priv)
 	os_free(drv->pd_bss);
 	drv->pd_bss = NULL;
 }
+#endif /* CONFIG_PR */
 
-
+#if defined(CONFIG_PR) || defined(CONFIG_NAN)
 static u8 get_pr_preamble(u8 ranging_type, u8 format_bw)
 {
 	/* Determine preamble based on ranging type and format_bw */
@@ -16736,6 +16737,7 @@ static int nl80211_start_peer_measurement(void *priv, const u8 *peer_addr,
 		return -1;
 	}
 
+#ifdef CONFIG_PR
 	/* Route via PD wdev if src_addr matches */
 	if (drv->pd_bss && !is_zero_ether_addr(params->src_addr) &&
 	    ether_addr_equal(params->src_addr, drv->pd_bss->addr)) {
@@ -16744,6 +16746,7 @@ static int nl80211_start_peer_measurement(void *priv, const u8 *peer_addr,
 			   MACSTR, MAC2STR(drv->pd_bss->addr));
 		bss = drv->pd_bss;
 	}
+#endif /* CONFIG_PR */
 
 	wpa_printf(MSG_DEBUG, "nl80211: Start peer measurement for " MACSTR
 		   " freq=%d ch=%u bw=%d",
@@ -17019,8 +17022,7 @@ static void nl80211_stop_peer_measurement(void *priv)
 	wpa_printf(MSG_DEBUG, "nl80211: Stopping PR ranging socket");
 	nl80211_destroy_eloop_handle(&drv->global->nl_pr, 1);
 }
-
-#endif /* CONFIG_PR */
+#endif /* CONFIG_PR || CONFIG_NAN */
 
 
 const struct wpa_driver_ops wpa_driver_nl80211_ops = {
@@ -17205,7 +17207,9 @@ const struct wpa_driver_ops wpa_driver_nl80211_ops = {
 #ifdef CONFIG_PR
 	.pd_start = nl80211_pd_start,
 	.pd_stop = nl80211_pd_stop,
+#endif /* CONFIG_PR */
+#if defined(CONFIG_PR) || defined(CONFIG_NAN)
 	.start_peer_measurement = nl80211_start_peer_measurement,
 	.stop_peer_measurement = nl80211_stop_peer_measurement,
-#endif /* CONFIG_PR */
+#endif /* CONFIG_PR || CONFIG_NAN */
 };
