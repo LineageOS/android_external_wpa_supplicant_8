@@ -4660,7 +4660,8 @@ static void wpas_nan_notify_pending_discovery(struct wpa_supplicant *wpa_s,
 					 pending->match_filter_len,
 					 pairing_setup, pairing_cache,
 					 pairing_verification, bootstrap_methods,
-					 nonce, tag);
+					 nonce, tag,
+					 dist_mm, ranging_indications);
 }
 
 
@@ -4733,7 +4734,8 @@ wpas_nan_de_discovery_result(void *ctx, struct nan_discovery_result *res,
 					 npk_caching,
 					 pairing_verification,
 					 bootstrap_methods,
-					 nonce, tag);
+					 nonce, tag,
+					 0, 0);
 }
 
 

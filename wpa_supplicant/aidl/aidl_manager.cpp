@@ -3777,7 +3777,9 @@ nan_defs::NanMatchInd createNanServiceMatchResult(
 	int own_id, int peer_id, const u8* peer_addr, const u8* ssi, size_t ssi_len,
 	const u8* match_filter, size_t match_filter_len,
 	bool pairing_setup, bool pairing_cache, bool pairing_verification,
-	u16 pbm, const u8* nonce, const u8* tag)
+	u16 pbm, const u8* nonce, const u8* tag,
+	int ranging_measurement_mm, int ranging_indication_type,
+	bool peer_ranging_req)
 {
 	nan_defs::NanMatchInd nanMatchInfo;
 	nanMatchInfo.discoverySessionId = own_id;
@@ -3803,6 +3805,9 @@ nan_defs::NanMatchInd createNanServiceMatchResult(
 				  std::begin(nanIdentityResolutionAttribute.tag));
 		nanMatchInfo.peerNira = nanIdentityResolutionAttribute;
 	}
+	nanMatchInfo.rangingMeasurementInMm = ranging_measurement_mm;
+	nanMatchInfo.rangingIndicationType = ranging_indication_type;
+	nanMatchInfo.peerRequiresRanging = peer_ranging_req;
 	return nanMatchInfo;
 }
 
@@ -3847,7 +3852,9 @@ void AidlManager::notifyNanServiceDiscovered(
 	int subscribe_id, int peer_publish_id, const u8* peer_addr, bool fsd,
 	const u8* ssi, size_t ssi_len, const u8* match_filter, size_t match_filter_len,
 	bool pairing_setup, bool pairing_cache, bool pairing_verification,
-	u16 pbm, const u8* nonce, const u8* tag)
+	u16 pbm, const u8* nonce, const u8* tag,
+	int ranging_measurement_mm, int ranging_indication_type,
+	bool peer_ranging_req)
 {
 	if (!wpa_s || !peer_addr)
 		return;
@@ -3864,7 +3871,9 @@ void AidlManager::notifyNanServiceDiscovered(
 			createNanServiceMatchResult(
 				subscribe_id, peer_publish_id, peer_addr, ssi,
 				ssi_len, match_filter, match_filter_len, pairing_setup,
-				pairing_cache, pairing_verification, pbm, nonce, tag)));
+				pairing_cache, pairing_verification, pbm, nonce, tag,
+				ranging_measurement_mm, ranging_indication_type,
+				peer_ranging_req)));
 		return;
 	}
 #endif
