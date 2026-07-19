@@ -159,7 +159,8 @@ int wpas_nan_publish(struct wpa_supplicant *wpa_s, const char *service_name,
 		     struct nan_publish_params *params, bool p2p);
 void wpas_nan_cancel_publish(struct wpa_supplicant *wpa_s, int publish_id);
 int wpas_nan_update_publish(struct wpa_supplicant *wpa_s, int publish_id,
-			    const struct wpabuf *ssi);
+			    const struct wpabuf *ssi,
+			    struct nan_publish_params *params);
 int wpas_nan_subscribe(struct wpa_supplicant *wpa_s,
 		       const char *service_name,
 		       enum nan_service_protocol_type srv_proto_type,

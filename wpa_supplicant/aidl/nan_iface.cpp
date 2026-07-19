@@ -659,7 +659,17 @@ static std::string vectorToHexString(const std::vector<uint8_t>& input) {
 		auto ssi_buf = convertVectorToWpaBuf(msg.baseConfig.serviceSpecificInfo);
 		if (msg.baseConfig.sessionId != 0) {
 			// update publish
-			int ret = wpas_nan_update_publish(wpa_s, msg.baseConfig.sessionId, ssi_buf.get());
+			struct nan_publish_params params =
+				convertAidlNanPublishConfigToInternal(msg);
+			std::string hex_matching_tx = vectorToHexString(msg.baseConfig.txMatchFilter);
+			std::string hex_matching_rx = vectorToHexString(msg.baseConfig.rxMatchFilter);
+			params.match_filter_tx = hex_matching_tx.c_str();
+			params.match_filter_rx = hex_matching_rx.c_str();
+
+			int ret = wpas_nan_update_publish(wpa_s, msg.baseConfig.sessionId,
+						ssi_buf.get(), &params);
+			delete[] params.cipher_suites_list;
+			params.cipher_suites_list = nullptr;
 			if (ret >= 0) {
 				nan_status.status = NanStatusCode::SUCCESS;
 			}

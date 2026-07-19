@@ -2933,7 +2933,8 @@ ndk::ScopedAStatus StaIface::startUsdSubscribeInternal(
 	}
 	int status = wpas_nan_update_publish(
 		retrieveIfacePtr(), publishId,
-		wpabuf_len(ssiBuffer.get()) == 0 ? nullptr : ssiBuffer.get());
+		wpabuf_len(ssiBuffer.get()) == 0 ? nullptr : ssiBuffer.get(),
+		NULL);
 	if (status < 0) {
 		wpa_printf(MSG_INFO, "Failed to update USD publish");
 		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);

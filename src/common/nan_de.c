@@ -2399,7 +2399,8 @@ void nan_de_cancel_publish(struct nan_de *de, int publish_id)
 
 
 int nan_de_update_publish(struct nan_de *de, int publish_id,
-			  const struct wpabuf *ssi)
+			  const struct wpabuf *ssi,
+			  struct nan_publish_params *params)
 {
 	struct nan_de_service *srv;
 
@@ -2411,13 +2412,54 @@ int nan_de_update_publish(struct nan_de *de, int publish_id,
 	if (!srv || srv->type != NAN_DE_PUBLISH)
 		return -1;
 
-	wpabuf_free(srv->ssi);
-	srv->ssi = NULL;
-	if (!ssi)
-		return 0;
-	srv->ssi = wpabuf_dup(ssi);
-	if (!srv->ssi)
-		return -1;
+	if (ssi) {
+		wpabuf_free(srv->ssi);
+		srv->ssi = wpabuf_dup(ssi);
+		if (!srv->ssi)
+			return -1;
+	}
+
+	if (params) {
+		srv->publish.proximity_ranging = params->proximity_ranging;
+		srv->publish.ranging_interval_ms = params->ranging_interval_ms;
+		srv->publish.ranging_indication_type = params->ranging_indication_type;
+		srv->publish.ingress_distance_cm = params->ingress_distance_cm;
+		srv->publish.egress_distance_cm = params->egress_distance_cm;
+		srv->publish.ranging_freq = params->ranging_freq;
+		srv->publish.ranging_channel = params->ranging_channel;
+		srv->publish.ranging_op_class = params->ranging_op_class;
+		srv->publish.ranging_bw = params->ranging_bw;
+		srv->publish.close_proximity = params->close_proximity;
+
+		srv->is_pr = params->proximity_ranging;
+		srv->close_proximity = params->close_proximity;
+
+		if (params->match_filter_rx) {
+			struct wpabuf *new_filter =
+				wpabuf_parse_bin(params->match_filter_rx);
+			if (!new_filter || wpabuf_len(new_filter) > 255) {
+				wpabuf_free(new_filter);
+				wpa_printf(MSG_DEBUG,
+					   "NAN: Failed to parse RX matching filter during update");
+				return -1;
+			}
+			wpabuf_free(srv->matching_filter_rx);
+			srv->matching_filter_rx = new_filter;
+		}
+		if (params->match_filter_tx) {
+			struct wpabuf *new_filter =
+				wpabuf_parse_bin(params->match_filter_tx);
+			if (!new_filter || wpabuf_len(new_filter) > 255) {
+				wpabuf_free(new_filter);
+				wpa_printf(MSG_DEBUG,
+					   "NAN: Failed to parse TX matching filter during update");
+				return -1;
+			}
+			wpabuf_free(srv->matching_filter_tx);
+			srv->matching_filter_tx = new_filter;
+		}
+	}
+
 	return 0;
 }
 
@@ -2711,27 +2753,29 @@ int nan_de_update_subscribe(struct nan_de *de, int subscribe_id,
 		srv->close_proximity = params->close_proximity;
 
 		if (params->match_filter_rx) {
-			wpabuf_free(srv->matching_filter_rx);
-			srv->matching_filter_rx =
+			struct wpabuf *new_filter =
 				wpabuf_parse_bin(params->match_filter_rx);
-			if (!srv->matching_filter_rx ||
-			    wpabuf_len(srv->matching_filter_rx) > 255) {
+			if (!new_filter || wpabuf_len(new_filter) > 255) {
+				wpabuf_free(new_filter);
 				wpa_printf(MSG_DEBUG,
 					   "NAN: Failed to parse RX matching filter during update");
 				return -1;
 			}
+			wpabuf_free(srv->matching_filter_rx);
+			srv->matching_filter_rx = new_filter;
 		}
 
 		if (params->match_filter_tx) {
-			wpabuf_free(srv->matching_filter_tx);
-			srv->matching_filter_tx =
+			struct wpabuf *new_filter =
 				wpabuf_parse_bin(params->match_filter_tx);
-			if (!srv->matching_filter_tx ||
-			    wpabuf_len(srv->matching_filter_tx) > 255) {
+			if (!new_filter || wpabuf_len(new_filter) > 255) {
+				wpabuf_free(new_filter);
 				wpa_printf(MSG_DEBUG,
 					   "NAN: Failed to parse TX matching filter during update");
 				return -1;
 			}
+			wpabuf_free(srv->matching_filter_tx);
+			srv->matching_filter_tx = new_filter;
 		}
 	}
 

@@ -219,7 +219,8 @@ int nan_de_publish(struct nan_de *de, const char *service_name,
 void nan_de_cancel_publish(struct nan_de *de, int publish_id);
 
 int nan_de_update_publish(struct nan_de *de, int publish_id,
-			  const struct wpabuf *ssi);
+			  const struct wpabuf *ssi,
+			  struct nan_publish_params *params);
 
 int nan_de_unpause_publish(struct nan_de *de, int publish_id,
 			   u8 peer_instance_id, const u8 *peer_addr);

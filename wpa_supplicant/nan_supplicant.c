@@ -5273,13 +5273,14 @@ void wpas_nan_cancel_publish(struct wpa_supplicant *wpa_s, int publish_id)
 
 
 int wpas_nan_update_publish(struct wpa_supplicant *wpa_s, int publish_id,
-			    const struct wpabuf *ssi)
+			    const struct wpabuf *ssi,
+			    struct nan_publish_params *params)
 {
 	int ret;
 
 	if (!wpa_s->nan_de)
 		return -1;
-	ret = nan_de_update_publish(wpa_s->nan_de, publish_id, ssi);
+	ret = nan_de_update_publish(wpa_s->nan_de, publish_id, ssi, params);
 	if (ret == 0 && (wpa_s->drv_flags2 &
 			 WPA_DRIVER_FLAGS2_NAN_USD_OFFLOAD) &&
 	    wpas_drv_nan_update_publish(wpa_s, publish_id, ssi) < 0)
