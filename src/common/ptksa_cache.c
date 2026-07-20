@@ -50,7 +50,7 @@ static void ptksa_cache_expire(void *eloop_ctx, void *timeout_ctx)
 	/*
 	 * Move expired entries from the main ptksa list to a temporary
 	 * 'expired' list. This prevents issues if the callback (e->cb)
-	 * triggers operations like ptksa_cache_flush, which would iterate
+	 * triggers operations like ptksa_cache_flush(), which would iterate
 	 * over ptksa->ptksa. By removing entries first, flush operations
 	 * will not double-process or double-free these entries.
 	 */

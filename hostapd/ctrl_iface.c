@@ -66,6 +66,7 @@
 #include "ap/dpp_hostapd.h"
 #include "ap/dfs.h"
 #include "ap/nan_usd_ap.h"
+#include "ap/robust_av.h"
 #include "wps/wps_defs.h"
 #include "wps/wps.h"
 #include "fst/fst_ctrl_iface.h"
@@ -748,6 +749,157 @@ static int hostapd_ctrl_iface_send_qos_map_conf(struct hostapd_data *hapd,
 }
 
 #endif /* CONFIG_INTERWORKING */
+
+
+#ifdef CONFIG_ROBUST_AV
+
+static int hostapd_ctrl_iface_set_dscp_policy(struct hostapd_data *hapd,
+					      const char *cmd)
+{
+	u8 addr[ETH_ALEN];
+	struct hostapd_dscp_policy policy;
+	struct sta_info *sta;
+	const char *params;
+	char *reset_str;
+
+	if (!hapd->conf->enable_dscp_policy_capa)
+		return -1;
+
+	if (hwaddr_aton(cmd, addr))
+		return -1;
+
+	sta = ap_get_sta(hapd, addr);
+	if (!sta) {
+		wpa_printf(MSG_INFO, "DSCP: STA " MACSTR " not capable",
+			   MAC2STR(addr));
+		return -1;
+	}
+
+	params = os_strchr(cmd, ' ');
+	if (!params || *++params == '\0')
+		return -1;
+
+	reset_str = os_strstr(params, "reset=");
+	if (reset_str) {
+		sta->dscp_reset = atoi(reset_str + 6);
+		wpa_printf(MSG_DEBUG,
+			   "DSCP: Reset flag set to %d for STA " MACSTR,
+			   sta->dscp_reset, MAC2STR(addr));
+		return 0;
+	}
+
+	if (parse_dscp_policy_string(sta, &policy, params) < 0 ||
+	    validate_dscp_policy(&policy) < 0 ||
+	    build_frame_classifier(&policy) < 0) {
+		free_dscp_policy(&policy);
+		return -1;
+	}
+
+	if (add_dscp_policy_to_sta(sta, &policy) < 0) {
+		wpa_printf(MSG_INFO, "DSCP: Failed to add policy for STA "
+			   MACSTR, MAC2STR(sta->addr));
+		free_dscp_policy(&policy);
+		return -1;
+	}
+
+	wpa_printf(MSG_DEBUG, "DSCP: Added policy ID %u to STA " MACSTR,
+		   policy.policy_id, MAC2STR(addr));
+
+	free_dscp_policy(&policy);
+	return 0;
+}
+
+
+static int hostapd_ctrl_send_unsolicited_dscp_req(struct hostapd_data *hapd,
+						  const char *cmd)
+{
+	struct sta_info *sta;
+	u8 addr[ETH_ALEN];
+	int reset = 0;
+	int *policy_ids = NULL;
+	size_t num_policies = 0;
+	char *buf, *p, *end;
+	int ret;
+
+	if (!hapd->conf->enable_dscp_policy_capa)
+		return -1;
+
+	buf = os_strdup(cmd);
+	if (!buf)
+		return -1;
+
+	p = buf;
+	end = os_strchr(p, ' ');
+	if (!end || hwaddr_aton(p, addr)) {
+		os_free(buf);
+		return -1;
+	}
+
+	*end = '\0';
+	p = end + 1;
+	end = os_strchr(p, ' ');
+	if (!end || os_strncmp(p, "reset=", 6) != 0) {
+		os_free(buf);
+		return -1;
+	}
+
+	*end = '\0';
+	reset = atoi(p + 6);
+	p = end + 1;
+
+	if (os_strncmp(p, "policy_id_list=", 15) != 0) {
+		os_free(buf);
+		return -1;
+	}
+	p += 15;
+
+	while (*p && num_policies < 255) {
+		int val = strtol(p, &end, 10);
+
+		if (p == end)
+			break;
+
+		if (num_policies == 0) {
+			policy_ids = os_malloc(sizeof(int));
+			if (!policy_ids)
+				break;
+		} else {
+			int *tmp;
+
+			tmp = os_realloc_array(policy_ids, num_policies + 1,
+					       sizeof(int));
+			if (!tmp)
+				break;
+			policy_ids = tmp;
+		}
+		policy_ids[num_policies++] = val;
+		if (*end == '_')
+			p = end + 1;
+		else
+			break;
+	}
+	os_free(buf);
+
+	if (num_policies == 0) {
+		wpa_printf(MSG_INFO, "DSCP: No valid policy IDs found");
+		os_free(policy_ids);
+		return -1;
+	}
+
+	sta = ap_get_sta(hapd, addr);
+	if (!sta) {
+		os_free(policy_ids);
+		return -1;
+	}
+
+	ret = hostapd_send_unsolicited_dscp_policy_request(hapd, sta, reset,
+							   policy_ids,
+							   num_policies);
+	os_free(policy_ids);
+	return ret;
+}
+
+#endif /* CONFIG_ROBUST_AV */
 
 
 #ifdef CONFIG_WNM_AP
@@ -4584,6 +4736,14 @@ static int hostapd_ctrl_iface_receive_process(struct hostapd_data *hapd,
 			reply_len = -1;
 #endif /* CONFIG_PROCESS_COORDINATION */
 #endif /* CONFIG_TESTING_OPTIONS */
+#ifdef CONFIG_ROBUST_AV
+	} else if (os_strncmp(buf, "DSCP_POLICY ", 12) == 0) {
+		if (hostapd_ctrl_iface_set_dscp_policy(hapd, buf + 12))
+			reply_len = -1;
+	} else if (os_strncmp(buf, "SEND_UNSOLICITED_DSCP_REQ ", 26) == 0) {
+		if (hostapd_ctrl_send_unsolicited_dscp_req(hapd, buf + 26))
+			reply_len = -1;
+#endif /* CONFIG_ROBUST_AV */
 	} else {
 		os_memcpy(reply, "UNKNOWN COMMAND\n", 16);
 		reply_len = 16;
