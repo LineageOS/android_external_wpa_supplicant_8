@@ -536,6 +536,13 @@ bool NanIface::isValid()
 			return;
 		}
 
+		if (is_multicast_ether_addr(macAddr.data())) {
+			wpa_printf(MSG_ERROR, "Invalid MAC address: must be a unicast address");
+			nan_status.status = NanStatusCode::INVALID_ARGS;
+			aidl_manager->notifyNanCreateDataInterfaceResponse(ifname, cmdId, nan_status);
+			return;
+		}
+
 		if (wpa_drv_if_add(wpa_s, WPA_IF_NAN_DATA, ifaceName.c_str(), macAddr.data(),
 						   NULL, NULL, (u8 *)allocate_if_addr, NULL) < 0)
 		{
