@@ -4988,7 +4988,7 @@ void wpas_nan_de_ranging_negotiated(void *ctx, const u8 *peer_addr,
 {
 	struct wpa_supplicant *wpa_s = ctx;
 	struct pr_pasn_ranging_params *params;
-	struct nan_pending_discovery *pending;
+	struct nan_pending_discovery *pending, *next;
 	int ret;
 	u16 channel_width = 0;
 	u32 center_freq1 = 0, center_freq2 = 0;
@@ -5011,21 +5011,27 @@ void wpas_nan_de_ranging_negotiated(void *ctx, const u8 *peer_addr,
 			os_free(wpa_s->nan_ranging_params);
 			wpa_s->nan_ranging_params = NULL;
 		}
-		pending = wpas_nan_find_pending_discovery(wpa_s, peer_addr);
-		if (pending) {
-			if (pending->ranging_indication_type == 0) {
-				wpa_printf(MSG_DEBUG, "NAN: Ranging negotiation failed,"
-					" sending fallback notification for non-geofenced discovery");
-				wpas_nan_notify_pending_discovery(wpa_s, pending, 0, 0);
-			} else {
-				wpa_printf(MSG_ERROR, "NAN: Ranging negotiation failed,"
-					" discarding match for geofenced discovery (indication_type=%u)",
-					pending->ranging_indication_type);
+		dl_list_for_each_safe(pending, next,
+				      &wpa_s->nan_pending_discovery,
+				      struct nan_pending_discovery, list) {
+			if (os_memcmp(pending->peer_addr, peer_addr,
+				      ETH_ALEN) == 0) {
+				if (pending->ranging_indication_type == 0) {
+					wpa_printf(MSG_DEBUG,
+						   "NAN: Ranging negotiation failed, send fallback notification for non-geofenced discovery");
+					wpas_nan_notify_pending_discovery(wpa_s,
+									  pending,
+									  0, 0);
+				} else {
+					wpa_printf(MSG_ERROR,
+						   "NAN: Ranging negotiation failed, discard match for geofenced discovery (indication_type=%u)",
+						   pending->ranging_indication_type);
+				}
+				dl_list_del(&pending->list);
+				os_free(pending->ssi);
+				os_free(pending->match_filter);
+				os_free(pending);
 			}
-			dl_list_del(&pending->list);
-			os_free(pending->ssi);
-			os_free(pending->match_filter);
-			os_free(pending);
 		}
 		return;
 	}
@@ -5096,22 +5102,24 @@ void wpas_nan_de_ranging_negotiated(void *ctx, const u8 *peer_addr,
 		os_free(wpa_s->nan_ranging_params);
 		wpa_s->nan_ranging_params = NULL;
 
-		pending = wpas_nan_find_pending_discovery(wpa_s, peer_addr);
-		if (pending) {
-			if (pending->ranging_indication_type == 0) {
-				wpa_printf(MSG_ERROR,
-					"NAN: Failed to start measurement, sending fallback notification type=%u",
-					pending->ranging_indication_type);
-				wpas_nan_notify_pending_discovery(wpa_s, pending, 0, 0);
-			} else {
-				wpa_printf(MSG_ERROR,
-					"NAN: Failed to start measurement, discarding match type=%u",
-					pending->ranging_indication_type);
+		dl_list_for_each_safe(pending, next, &wpa_s->nan_pending_discovery,
+				      struct nan_pending_discovery, list) {
+			if (os_memcmp(pending->peer_addr, peer_addr, ETH_ALEN) == 0) {
+				if (pending->ranging_indication_type == 0) {
+					wpa_printf(MSG_ERROR,
+						"NAN: Failed to start measurement, send fallback notification type=%u",
+						pending->ranging_indication_type);
+					wpas_nan_notify_pending_discovery(wpa_s, pending, 0, 0);
+				} else {
+					wpa_printf(MSG_ERROR,
+						"NAN: Failed to start measurement, discard match indication type=%u",
+						pending->ranging_indication_type);
+				}
+				dl_list_del(&pending->list);
+				os_free(pending->ssi);
+				os_free(pending->match_filter);
+				os_free(pending);
 			}
-			dl_list_del(&pending->list);
-			os_free(pending->ssi);
-			os_free(pending->match_filter);
-			os_free(pending);
 		}
 	}
 }
@@ -5639,7 +5647,7 @@ void wpas_nan_data_interface_removed(struct wpa_supplicant *wpa_s)
 void wpas_nan_measurement_result(struct wpa_supplicant *wpa_s,
 				 struct peer_measurement_result *res)
 {
-	struct nan_pending_discovery *pending;
+	struct nan_pending_discovery *pending, *next;
 
 	if (!res)
 		return;
@@ -5657,8 +5665,10 @@ void wpas_nan_measurement_result(struct wpa_supplicant *wpa_s,
 			" status=1", MAC2STR(res->addr));
 	}
 
-	pending = wpas_nan_find_pending_discovery(wpa_s, res->addr);
-	if (pending) {
+	dl_list_for_each_safe(pending, next, &wpa_s->nan_pending_discovery,
+			      struct nan_pending_discovery, list) {
+		if (os_memcmp(pending->peer_addr, res->addr, ETH_ALEN) != 0)
+			continue;
 		if (res->status == 0 && res->ftm.has_data && !res->ftm.fail) {
 			s64 dist_mm = res->ftm.dist_avg;
 			u32 dist_cm = (dist_mm > 0) ? (u32)(dist_mm / 10) : 0;
@@ -5741,19 +5751,24 @@ void wpas_nan_measurement_result(struct wpa_supplicant *wpa_s,
 	if (res->final) {
 		wpa_printf(MSG_DEBUG, "NAN: Ranging session complete");
 		wpa_drv_stop_peer_measurement(wpa_s);
-		if (pending) {
-			if (pending->ranging_indication_type == 0 &&
-			    !pending->match_notified) {
-				wpa_printf(MSG_DEBUG,
-					   "NAN: Ranging session finished without successful measurement, sending fallback notification");
-				wpas_nan_notify_pending_discovery(wpa_s,
-								  pending,
-								  0, 0);
+		dl_list_for_each_safe(pending, next,
+				      &wpa_s->nan_pending_discovery,
+				      struct nan_pending_discovery, list) {
+			if (os_memcmp(pending->peer_addr, res->addr,
+				      ETH_ALEN) == 0) {
+				if (pending->ranging_indication_type == 0 &&
+				    !pending->match_notified) {
+					wpa_printf(MSG_DEBUG,
+						   "NAN: Ranging session finished without successful measurement, sending fallback notification");
+					wpas_nan_notify_pending_discovery(wpa_s,
+									  pending,
+									  0, 0);
+				}
+				dl_list_del(&pending->list);
+				os_free(pending->ssi);
+				os_free(pending->match_filter);
+				os_free(pending);
 			}
-			dl_list_del(&pending->list);
-			os_free(pending->ssi);
-			os_free(pending->match_filter);
-			os_free(pending);
 		}
 	}
 }
