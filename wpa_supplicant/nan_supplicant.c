@@ -5785,6 +5785,7 @@ void wpas_nan_measurement_complete(struct wpa_supplicant *wpa_s,
 			wpa_printf(MSG_DEBUG,
 				   "NAN: Clearing ranging params for cookie %llu",
 				   (unsigned long long) complete->cookie);
+			wpa_drv_stop_peer_measurement(wpa_s);
 			os_free(wpa_s->nan_ranging_params);
 			wpa_s->nan_ranging_params = NULL;
 		} else {
