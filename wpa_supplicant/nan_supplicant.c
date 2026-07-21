@@ -4622,6 +4622,22 @@ static int wpas_nan_add_pending_discovery(struct wpa_supplicant *wpa_s,
 }
 
 static struct nan_pending_discovery *
+wpas_nan_find_pending_discovery_session(struct wpa_supplicant *wpa_s,
+					const u8 *peer_addr, int subscribe_id)
+{
+	struct nan_pending_discovery *pending;
+
+	dl_list_for_each(pending, &wpa_s->nan_pending_discovery,
+			 struct nan_pending_discovery, list) {
+		if (os_memcmp(pending->peer_addr, peer_addr, ETH_ALEN) == 0 &&
+		    pending->res.subscribe_id == subscribe_id)
+			return pending;
+	}
+	return NULL;
+}
+
+
+static struct nan_pending_discovery *
 wpas_nan_find_pending_discovery(struct wpa_supplicant *wpa_s, const u8 *peer_addr)
 {
 	struct nan_pending_discovery *pending;
@@ -4691,10 +4707,25 @@ wpas_nan_de_discovery_result(void *ctx, struct nan_discovery_result *res,
 
 	if (res->perform_ranging) {
 		struct nan_ranging_params params;
-		if (wpas_nan_find_pending_discovery(wpa_s, res->peer_addr)) {
+		struct nan_pending_discovery *existing_peer_pending;
+
+		if (wpas_nan_find_pending_discovery_session(wpa_s, res->peer_addr,
+							    res->subscribe_id)) {
+			wpa_printf(MSG_DEBUG, "NAN: Match already pending for peer " MACSTR " session %d",
+				   MAC2STR(res->peer_addr), res->subscribe_id);
+			return;
+		}
+
+		existing_peer_pending = wpas_nan_find_pending_discovery(wpa_s, res->peer_addr);
+		if (existing_peer_pending) {
 			wpa_printf(MSG_DEBUG, "NAN: Ranging already in progress for peer " MACSTR
-					", ignore new trigger",
-					MAC2STR(res->peer_addr));
+					" (triggered by session %d), adding session %d to pending list",
+					MAC2STR(res->peer_addr), existing_peer_pending->res.subscribe_id,
+					res->subscribe_id);
+			if (wpas_nan_add_pending_discovery(wpa_s, res, match_filter,
+							   match_filter_len) < 0) {
+				wpa_printf(MSG_ERROR, "NAN: Failed to add pending discovery");
+			}
 			return;
 		}
 #ifdef CONFIG_NAN
