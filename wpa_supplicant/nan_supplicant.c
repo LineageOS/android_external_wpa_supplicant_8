@@ -1626,6 +1626,7 @@ static bool wpas_nan_is_freq_allowed(struct wpa_supplicant *wpa_s, int freq)
 
 			if (chan->freq == freq &&
 			    !(chan->flag & (HOSTAPD_CHAN_DISABLED |
+					    HOSTAPD_CHAN_NO_IR |
 					    HOSTAPD_CHAN_RADAR |
 					    HOSTAPD_CHAN_INDOOR_ONLY))) {
 				return true;
