@@ -464,8 +464,6 @@ ndk::ScopedAStatus SupplicantWifiRttController::rangeRequestInternal(
 		return createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID);
 	}
 
-	current_cmd_id_ = cmdId;
-
 	struct pr_pasn_ranging_params params;
 	os_memset(&params, 0, sizeof(params));
 	const ProximityRangingConfig& pdConfig = rttConfig.pdConfig.value();
@@ -572,9 +570,16 @@ ndk::ScopedAStatus SupplicantWifiRttController::rangeRequestInternal(
 			return createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID);
 		}
 	}
-	if (wpas_pr_pasn_trigger(wpa_s, &params) < 0) {
-		wpa_printf(MSG_ERROR, "Failed to trigger PASN");
-		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
+
+	if (rttConfig.peer == RttConfig::RttPeerType::AWARE) {
+		if (wpas_rtt_trigger_ranging(wpa_s, &params) < 0) {
+			return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
+		}
+	} else {
+		if (wpas_pr_pasn_trigger(wpa_s, &params) < 0) {
+			wpa_printf(MSG_ERROR, "Failed to trigger PASN");
+			return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
+		}
 	}
 	current_cmd_id_ = cmdId;
 

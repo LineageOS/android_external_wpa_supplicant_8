@@ -8079,8 +8079,16 @@ void wpa_supplicant_event(void *ctx, enum wpa_event_type event,
 		break;
 #if defined(CONFIG_PR) || defined(CONFIG_NAN)
 	case EVENT_PEER_MEASUREMENT_RESULT:
+		if (wpa_s->rtt_ranging_params &&
+		    (!data->peer_measurement_result.cookie ||
+		     wpa_s->rtt_ranging_params->cookie == data->peer_measurement_result.cookie)) {
+			wpas_rtt_measurement_result(wpa_s,
+						    &data->peer_measurement_result);
+		} else
 #ifdef CONFIG_NAN
-		if (wpa_s->nan_ranging_params) {
+		if (wpa_s->nan_ranging_params &&
+		    (!data->peer_measurement_result.cookie ||
+		     wpa_s->nan_ranging_params->cookie == data->peer_measurement_result.cookie)) {
 			wpas_nan_measurement_result(wpa_s,
 						    &data->peer_measurement_result);
 		} else
@@ -8093,8 +8101,14 @@ void wpa_supplicant_event(void *ctx, enum wpa_event_type event,
 		}
 		break;
 	case EVENT_PEER_MEASUREMENT_COMPLETE:
+		if (wpa_s->rtt_ranging_params &&
+		    wpa_s->rtt_ranging_params->cookie == data->peer_measurement_complete.cookie) {
+			wpas_rtt_measurement_complete(wpa_s,
+						      &data->peer_measurement_complete);
+		} else
 #ifdef CONFIG_NAN
-		if (wpa_s->nan_ranging_params) {
+		if (wpa_s->nan_ranging_params &&
+		    wpa_s->nan_ranging_params->cookie == data->peer_measurement_complete.cookie) {
 			wpas_nan_measurement_complete(wpa_s,
 						      &data->peer_measurement_complete);
 		} else
