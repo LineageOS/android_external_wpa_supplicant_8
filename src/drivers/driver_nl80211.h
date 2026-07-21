@@ -59,6 +59,7 @@ struct nl80211_global {
 #if defined(CONFIG_PR) || defined(CONFIG_NAN)
 	/* Dedicated socket for PR/NAN peer measurement commands and events */
 	struct nl_sock *nl_pr;
+	int nl_pr_refcount;
 #endif /* CONFIG_PR || CONFIG_NAN */
 };
 
