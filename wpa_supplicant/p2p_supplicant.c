@@ -8636,6 +8636,59 @@ static void wpas_p2p_idle_update(void *ctx, int idle)
 }
 
 
+/*
+ * Query the GO BSS operating channel width.
+ * Maps hostapd's enum oper_chan_width to supplicant's enum chan_width.
+ * For CONF_OPER_CHWIDTH_USE_HT (802.11n HT mode), check secondary_channel != 0
+ * to distinguish between HT40 (40 MHz) and HT20 (20 MHz), following the
+ * established pattern in hostapd/aidl/hostapd.cpp.
+ */
+static enum chan_width wpas_p2p_get_oper_chan_width(void *ctx)
+{
+	struct wpa_supplicant *wpa_s = ctx;
+	enum oper_chan_width oper_width;
+
+	if (!wpa_s || !wpa_s->ap_iface || !wpa_s->ap_iface->bss ||
+	    !wpa_s->ap_iface->num_bss || !wpa_s->ap_iface->bss[0])
+		return CHAN_WIDTH_20;
+
+	oper_width = hostapd_get_oper_chan_width_of_bss(wpa_s->ap_iface->bss[0]);
+
+	switch (oper_width) {
+	case CONF_OPER_CHWIDTH_80MHZ:
+		return CHAN_WIDTH_80;
+	case CONF_OPER_CHWIDTH_80P80MHZ:
+		return CHAN_WIDTH_80P80;
+	case CONF_OPER_CHWIDTH_160MHZ:
+		return CHAN_WIDTH_160;
+	case CONF_OPER_CHWIDTH_320MHZ:
+		return CHAN_WIDTH_320;
+	case CONF_OPER_CHWIDTH_2160MHZ:
+		return CHAN_WIDTH_2160;
+	case CONF_OPER_CHWIDTH_4320MHZ:
+		return CHAN_WIDTH_4320;
+	case CONF_OPER_CHWIDTH_6480MHZ:
+		return CHAN_WIDTH_6480;
+	case CONF_OPER_CHWIDTH_8640MHZ:
+		return CHAN_WIDTH_8640;
+	case CONF_OPER_CHWIDTH_40MHZ_6GHZ:
+		return CHAN_WIDTH_40;
+	case CONF_OPER_CHWIDTH_USE_HT:
+	default:
+		/*
+		 * For 802.11n HT mode, channel width (HT40 vs HT20) is determined
+		 * by secondary_channel != 0 rather than oper_chan_width.
+		 * Pattern adapted from hostapd/aidl/hostapd.cpp.
+		 */
+		if (wpa_s->ap_iface->conf &&
+		    wpa_s->ap_iface->conf->ieee80211n &&
+		    wpa_s->ap_iface->conf->secondary_channel != 0)
+			return CHAN_WIDTH_40;
+		return CHAN_WIDTH_20;
+	}
+}
+
+
 struct p2p_group * wpas_p2p_group_init(struct wpa_supplicant *wpa_s,
 				       struct wpa_ssid *ssid)
 {
@@ -8666,6 +8719,7 @@ struct p2p_group * wpas_p2p_group_init(struct wpa_supplicant *wpa_s,
 	cfg->cb_ctx = wpa_s;
 	cfg->ie_update = wpas_p2p_ie_update;
 	cfg->idle_update = wpas_p2p_idle_update;
+	cfg->get_oper_chan_width = wpas_p2p_get_oper_chan_width;
 	cfg->ip_addr_alloc = WPA_GET_BE32(wpa_s->p2pdev->conf->ip_addr_start)
 		!= 0;
 	cfg->p2p2 = wpa_s->p2p2;
