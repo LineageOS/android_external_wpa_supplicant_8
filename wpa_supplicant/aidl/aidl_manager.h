@@ -231,7 +231,8 @@ public:
 		int cmd_id, u8 status_code);
 	void notifyNanBootstrappingRequestEvent(struct wpa_supplicant *wpa_s,
 		int discovery_id, int peer_id, const u8* peer_nmi_addr,
-		int bootstrapping_id, int bootstrapping_method);
+		int bootstrapping_id, int bootstrapping_method,
+		const u8* ssi, size_t ssi_len);
 	void notifyNanBootstrappingConfirmEvent(struct wpa_supplicant *wpa_s,
 		int handle, int bootstrapping_id, const u8* peer_nmi_addr,
 		bool is_success, u8 status_code,

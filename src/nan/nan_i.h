@@ -837,7 +837,8 @@ void nan_bootstrap_reset(struct nan_data *nan, struct nan_peer *peer);
 bool nan_bootstrap_handle_rx(struct nan_data *nan, const u8 *peer_nmi,
 			     const u8 *npba, u16 npba_len,
 			     const u8 *buf, size_t len,
-			     int handle, u8 req_instance_id);
+			     int handle, u8 req_instance_id,
+			     const u8 *ssi, size_t ssi_len);
 int nan_add_nira(struct wpabuf *buf, const u8 *tag, const u8 *nonce);
 void nan_parse_peer_dev_capa_ext(struct nan_data *nan, struct nan_peer *peer,
 				 struct nan_attrs *attrs);

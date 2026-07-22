@@ -302,7 +302,8 @@ void wpas_notify_pr_device_found(struct wpa_supplicant *wpa_s,
 				 const struct pr_device *dev);
 void wpas_notify_nan_bootstrap_request(struct wpa_supplicant *wpa_s,
 				       const u8 *peer_addr, u16 pbm,
-				       int handle, u8 requestor_instance_id);
+				       int handle, u8 requestor_instance_id,
+				       const u8 *ssi, size_t ssi_len);
 void wpas_notify_nan_bootstrap_success(struct wpa_supplicant *wpa_s,
 				       const u8 *peer_addr, u16 pbm,
 				       int handle, u8 requestor_instance_id);

@@ -170,7 +170,8 @@ static void nan_bootstrap_timeout(void *eloop_data, void *user_ctx)
 
 	if (nan->cfg->transmit_followup(nan->cfg->cb_ctx, peer->nmi_addr, attr,
 					peer->bootstrap.handle,
-					peer->bootstrap.req_instance_id)) {
+					peer->bootstrap.req_instance_id,
+					NULL)) {
 		wpa_printf(MSG_DEBUG,
 			   "NAN: Bootstrap: Failed to transmit followup");
 
@@ -212,7 +213,8 @@ static void nan_bootstrap_handle_rx_request(struct nan_data *nan,
 					    const u8 *cookie,
 					    u8 cookie_len, u8 status,
 					    int handle, u8 req_instance_id,
-					    const u8 *npba, u16 npba_len)
+					    const u8 *npba, u16 npba_len,
+					    const u8 *ssi, size_t ssi_len)
 {
 	struct wpabuf *attr = NULL;
 	u16 supported_methods;
@@ -312,7 +314,8 @@ static void nan_bootstrap_handle_rx_request(struct nan_data *nan,
 	if (nan->cfg->bootstrap_request)
 		nan->cfg->bootstrap_request(nan->cfg->cb_ctx, peer->nmi_addr,
 					    peer->bootstrap.requested_pbm,
-					    handle, req_instance_id);
+					    handle, req_instance_id,
+					    ssi, ssi_len);
 
 send_response:
 	attr = nan_bootstrap_build_npba(nan, peer);
@@ -323,7 +326,7 @@ send_response:
 	}
 
 	if (nan->cfg->transmit_followup(nan->cfg->cb_ctx, peer->nmi_addr, attr,
-					handle, req_instance_id)) {
+					handle, req_instance_id, NULL)) {
 		wpa_printf(MSG_DEBUG,
 			   "NAN: Bootstrap: Failed to transmit bootstrap followup");
 
@@ -398,7 +401,8 @@ static bool nan_bootstrap_supported(struct nan_data *nan)
 bool nan_bootstrap_handle_rx(struct nan_data *nan, const u8 *peer_nmi,
 			     const u8 *npba, u16 npba_len,
 			     const u8 *buf, size_t len,
-			     int handle, u8 req_instance_id)
+			     int handle, u8 req_instance_id,
+			     const u8 *ssi, size_t ssi_len)
 {
 	const u8 *cookie = NULL;
 	u8 dialog_token, type, status, reason_code, cookie_len = 0;
@@ -491,7 +495,8 @@ bool nan_bootstrap_handle_rx(struct nan_data *nan, const u8 *peer_nmi,
 						pbm, cookie, cookie_len,
 						status, handle,
 						req_instance_id,
-						orig_npba, orig_npba_len);
+						orig_npba, orig_npba_len,
+						ssi, ssi_len);
 		return true;
 	}
 
@@ -589,7 +594,7 @@ bool nan_bootstrap_handle_rx(struct nan_data *nan, const u8 *peer_nmi,
  */
 int nan_bootstrap_request(struct nan_data *nan, int handle,
 			  const u8 *peer_nmi, u8 req_instance_id, u16 pbm,
-			  bool auth)
+			  bool auth, const struct wpabuf *ssi)
 {
 	struct nan_peer *peer;
 	int ret;
@@ -667,7 +672,7 @@ int nan_bootstrap_request(struct nan_data *nan, int handle,
 
 	ret = nan->cfg->transmit_followup(nan->cfg->cb_ctx, peer->nmi_addr,
 					  peer->bootstrap.npba, handle,
-					  req_instance_id);
+					  req_instance_id, ssi);
 	if (ret) {
 		wpa_printf(MSG_DEBUG,
 			   "NAN: Bootstrap: Failed to transmit follow-up");
