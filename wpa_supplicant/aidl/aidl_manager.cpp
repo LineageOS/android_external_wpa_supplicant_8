@@ -3379,8 +3379,9 @@ void AidlManager::notifyQosPolicyRequest(struct wpa_supplicant *wpa_s,
 		if (policies[num].domain_name_len != 0) {
 			mask |= static_cast<uint32_t>(QosPolicyClassifierParamsMask::DOMAIN_NAME);
 			classifier_params.domainName =
-				misc_utils::charBufToString(
-					reinterpret_cast<const char *>(policies[num].domain_name));
+				std::string(
+					reinterpret_cast<const char *>(policies[num].domain_name),
+					policies[num].domain_name_len);
 		}
 
 		classifier_params.classifierParamMask =
