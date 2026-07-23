@@ -236,7 +236,7 @@ int nan_ranging_negotiate_committed_range_schedule(struct nan_data *nan,
 
 			/* First pass: prefer 5 GHz (Op Class 128) */
 			dl_list_for_each(peer_entry, peer_avail, struct nan_avail_entry, list) {
-				wpa_printf(MSG_DEBUG, "NAN:   peer_entry: band_chan_type=%u, n_band_chan=%u",
+				wpa_printf(MSG_DEBUG, "NAN: peer_entry: band_chan_type=%u, n_band_chan=%u",
 					   peer_entry->band_chan_type, peer_entry->n_band_chan);
 				if (peer_entry->band_chan_type != NAN_TYPE_CHANNEL)
 					continue;
@@ -269,7 +269,16 @@ int nan_ranging_negotiate_committed_range_schedule(struct nan_data *nan,
 						wpa_printf(MSG_DEBUG, "NAN: Check freq %d", freq);
 						if (is_freq_in_channels(&chans, freq)) {
 							wpa_printf(MSG_DEBUG, "NAN: Matched allowed freq %d", freq);
-							intersected_tbm = peer_entry->tbm;
+							if (peer_entry->tbm.len == 0) {
+								wpa_printf(MSG_DEBUG,
+									"NAN: Peer TBM is empty, using default always-awake");
+								os_memset(&intersected_tbm, 0, sizeof(intersected_tbm));
+								intersected_tbm.len = 1;
+								intersected_tbm.bitmap[0] = 0xFF;
+								intersected_tbm.period = 1;
+							} else {
+								intersected_tbm = peer_entry->tbm;
+							}
 							os_memset(&dummy_local_chan, 0, sizeof(dummy_local_chan));
 							dummy_local_chan.chan.freq = freq;
 							dummy_local_chan.chan.center_freq1 = freq;
@@ -325,7 +334,16 @@ int nan_ranging_negotiate_committed_range_schedule(struct nan_data *nan,
 							wpa_printf(MSG_DEBUG, "NAN: Check freq %d", freq);
 							if (is_freq_in_channels(&chans, freq)) {
 								wpa_printf(MSG_DEBUG, "NAN: Matched allowed freq %d", freq);
-								intersected_tbm = peer_entry->tbm;
+								if (peer_entry->tbm.len == 0) {
+									wpa_printf(MSG_DEBUG,
+										"NAN: Peer TBM is empty, using default always-awake");
+									os_memset(&intersected_tbm, 0, sizeof(intersected_tbm));
+									intersected_tbm.len = 1;
+									intersected_tbm.bitmap[0] = 0xFF;
+									intersected_tbm.period = 1;
+								} else {
+									intersected_tbm = peer_entry->tbm;
+								}
 								os_memset(&dummy_local_chan, 0, sizeof(dummy_local_chan));
 								dummy_local_chan.chan.freq = freq;
 								dummy_local_chan.chan.center_freq1 = freq;

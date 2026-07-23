@@ -14,6 +14,7 @@
 #include "pasn/pasn_common.h"
 #include "nan.h"
 #include "nan_i.h"
+#include "drivers/driver.h"
 
 #define NAN_MAX_PEERS 32
 #define NAN_MAX_NAF_LEN 1024
