@@ -468,8 +468,8 @@ bool NanIface::isValid()
 			return;
 		}
 		nan_status.status = NanStatusCode::SUCCESS;
-		aidl_manager->notifyNanEnableResponse(ifname, cmdId, nan_status);
 		aidl_manager->notifyNanClusterEvent(wpa_s, kNanDiscoveryMacAddressChanged, wpa_s->own_addr);
+		aidl_manager->notifyNanEnableResponse(ifname, cmdId, nan_status);
 	});
 
 	return ndk::ScopedAStatus::ok();
