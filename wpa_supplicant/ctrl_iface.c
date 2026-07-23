@@ -14652,6 +14652,9 @@ char * wpa_supplicant_ctrl_iface_process(struct wpa_supplicant *wpa_s,
 	} else if (os_strncmp(buf, "NAN_BOOTSTRAP_RESET ", 20) == 0) {
 		if (wpas_nan_bootstrap_reset(wpa_s, buf + 20) < 0)
 			reply_len = -1;
+	} else if (os_strncmp(buf, "NAN_RANGE ", 10) == 0) {
+		if (wpas_nan_range(wpa_s, buf + 10) < 0)
+			reply_len = -1;
 #ifdef CONFIG_PASN
 	} else if (os_strncmp(buf, "NAN_PAIR ", 9) == 0) {
 		if (wpas_nan_pairing_start(wpa_s, buf + 9) < 0)

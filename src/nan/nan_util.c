@@ -2177,3 +2177,92 @@ void nan_add_ranging_setup_attr(struct nan_data *nan, struct nan_peer *peer,
 		}
 	}
 }
+
+
+/**
+ * wpas_pr_op_class_to_chan_params - Derive center freq and width from op_class
+ */
+int wpas_pr_op_class_to_chan_params(u8 op_class, u8 op_channel,
+				    u32 *center_freq1,
+				    u32 *center_freq2,
+				    u16 *channel_width)
+{
+	int control_freq, bw, offset = 0;
+	int half_bw, block_pos;
+
+	if (!center_freq1 || !center_freq2 || !channel_width)
+		return -1;
+
+	*center_freq1 = 0;
+	*center_freq2 = 0;
+	*channel_width = 0;
+
+	/* 80+80 MHz: center_freq2 is unknown from primary channel alone */
+	if (op_class == 130 || op_class == 135) {
+		wpa_printf(MSG_DEBUG,
+			   "PR: op_class %u (80+80 MHz) not supported, center_freq2 cannot be determined",
+			   op_class);
+		return -1;
+	}
+
+	control_freq = ieee80211_chan_to_freq(NULL, op_class, op_channel);
+	if (control_freq < 0) {
+		wpa_printf(MSG_DEBUG, "PR: Invalid op_class=%u channel=%u",
+			   op_class, op_channel);
+		return -1;
+	}
+
+	bw = op_class_to_bandwidth(op_class);
+
+	/*
+	 * 2.4 GHz 40 MHz: channels are 5 MHz apart so the generic offset
+	 * formula does not apply. Handle upper (op_class 83) and lower
+	 * (op_class 84) secondary channel directions explicitly.
+	 */
+	if (op_class == 83) {
+		*center_freq1 = control_freq + 10;
+		*channel_width = 40;
+		return 0;
+	}
+	if (op_class == 84) {
+		*center_freq1 = control_freq - 10;
+		*channel_width = 40;
+		return 0;
+	}
+
+	if (bw == 20) {
+		*center_freq1 = control_freq;
+		*channel_width = 20;
+		return 0;
+	}
+
+	/*
+	 * For 5 GHz and 6 GHz wider bandwidths, compute the primary channel's
+	 * position (in 20 MHz steps) within its band segment, then derive
+	 * center_freq1 using the formula:
+	 *   center_freq1 = control_freq + (bw/2 - 10) -
+	 *			(offset & (bw/20 - 1)) * 20
+	 */
+	if (control_freq >= 5955)
+		offset = (control_freq - 5955) / 20;
+	else if (control_freq >= 5745)
+		offset = (control_freq - 5745) / 20;
+	else if (control_freq >= 5180)
+		offset = (control_freq - 5180) / 20;
+
+	/* Distance from the primary channel to the center of the BW block */
+	half_bw = bw / 2 - 10;
+
+	/* Position of the primary channel within its BW block (in 20 MHz steps)
+	 */
+	block_pos = offset & (bw / 20 - 1);
+
+	/* Center = primary channel + half-BW offset - position within block */
+	*center_freq1 = control_freq + half_bw - block_pos * 20;
+	*channel_width = bw;
+
+	wpa_printf(MSG_DEBUG, "PR: op_class=%u ch=%u -> freq=%d cf1=%u bw=%d",
+		   op_class, op_channel, control_freq, *center_freq1, bw);
+
+	return 0;
+}

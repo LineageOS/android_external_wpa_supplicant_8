@@ -706,8 +706,6 @@ struct nan_ranging_params {
 	u8 burst_size;
 	u8 burst_duration;
 	u8 min_delta_ftm;
-	u8 num_bursts_exp;
-	u16 burst_period;
 	u8 channel;
 	u8 op_class;
 	int freq;

@@ -23,8 +23,15 @@
 #include "notify.h"
 #include "p2p_supplicant.h"
 #include "pr_supplicant.h"
+#include "common/proximity_ranging.h"
 #include "nan_supplicant.h"
 #include "aidl/aidl.h"
+
+#ifdef CONFIG_NAN
+void wpas_nan_de_ranging_negotiated(void *ctx, const u8 *peer_addr,
+				    bool is_initiator,
+				    struct nan_ranging_params *negotiated_params);
+#endif /* CONFIG_NAN */
 
 #define DEFAULT_NAN_MASTER_PREF 2
 #define DEFAULT_NAN_DUAL_BAND   0
@@ -35,6 +42,10 @@
 #define DEFAULT_NAN_HIGH_BAND_FREQUENCY 5745
 #define DEFAULT_NAN_RSSI_CLOSE -50
 #define DEFAULT_NAN_RSSI_MIDDLE -65
+#define DEFAULT_NAN_FTM_BURST_PERIOD 10
+#define DEFAULT_NAN_FTM_BURST_DURATION 15
+#define DEFAULT_NAN_FTM_BURST_SIZE 8
+#define DEFAULT_NAN_FTM_NUM_BURSTS_EXP 0
 
 #define NAN_MIN_RSSI_CLOSE  -60
 #define NAN_MIN_RSSI_MIDDLE -75
@@ -1424,6 +1435,9 @@ int wpas_nan_init(struct wpa_supplicant *wpa_s)
 		nan.ndp_action_notif = wpas_nan_ndp_action_notif_cb;
 		nan.ndp_connected = wpas_nan_ndp_connected_cb;
 		nan.ndp_disconnected = wpas_nan_ndp_disconnected_cb;
+#ifdef CONFIG_NAN
+		nan.ranging_negotiated = wpas_nan_de_ranging_negotiated;
+#endif /* CONFIG_NAN */
 		nan.send_naf = wpas_nan_send_naf_cb;
 		nan.get_chans = wpas_nan_get_chans_cb;
 		nan.is_valid_publish_id = wpas_nan_is_valid_publish_id_cb;
@@ -1580,6 +1594,12 @@ void wpas_nan_deinit(struct wpa_supplicant *wpa_s)
 
 	if (!wpa_s || !wpa_s->nan)
 		return;
+
+	if (wpa_s->nan_ranging_params) {
+		wpa_drv_stop_peer_measurement(wpa_s);
+		os_free(wpa_s->nan_ranging_params);
+		wpa_s->nan_ranging_params = NULL;
+	}
 
 	for (i = 0; i < MAX_NAN_RADIOS; i++)
 		clear_sched_config(&wpa_s->nan_sched[i]);
@@ -4711,6 +4731,107 @@ void wpas_nan_de_deinit(struct wpa_supplicant *wpa_s)
 
 
 #ifdef CONFIG_NAN
+
+
+static u8 wpas_nan_bw_to_format_bw(u16 bw)
+{
+	switch (bw) {
+	case 20:
+		return EDCA_FORMAT_AND_BW_VHT20;
+	case 40:
+		return EDCA_FORMAT_AND_BW_VHT40;
+	case 80:
+		return EDCA_FORMAT_AND_BW_VHT80;
+	case 160:
+		return EDCA_FORMAT_AND_BW_VHT160_SINGLE_LO;
+	default:
+		return EDCA_FORMAT_AND_BW_INVALID;
+	}
+}
+
+
+void wpas_nan_de_ranging_negotiated(void *ctx, const u8 *peer_addr,
+				    bool is_initiator,
+				    struct nan_ranging_params *negotiated_params)
+{
+	struct wpa_supplicant *wpa_s = ctx;
+	struct pr_pasn_ranging_params *params;
+	int ret;
+	u16 channel_width = 0;
+	u32 center_freq1 = 0, center_freq2 = 0;
+	u8 format_bw;
+
+	wpa_printf(MSG_DEBUG,
+		   "NAN: Ranging negotiated with " MACSTR " (initiator=%d)",
+		   MAC2STR(peer_addr), is_initiator);
+
+	/* Derive center frequencies and channel width from op_class/channel */
+	ret = wpas_pr_op_class_to_chan_params(negotiated_params->op_class,
+					      negotiated_params->channel,
+					      &center_freq1, &center_freq2,
+					      &channel_width);
+	if (ret < 0) {
+		wpa_printf(MSG_ERROR,
+			   "NAN: Failed to derive channel params for op_class=%u ch=%u",
+			   negotiated_params->op_class,
+			   negotiated_params->channel);
+		return;
+	}
+
+	format_bw = wpas_nan_bw_to_format_bw(channel_width);
+	if (format_bw == EDCA_FORMAT_AND_BW_INVALID) {
+		wpa_printf(MSG_ERROR, "NAN: Invalid channel width %u",
+			   channel_width);
+		return;
+	}
+
+	/* Clean up any previous ranging session */
+	if (wpa_s->nan_ranging_params) {
+		wpa_drv_stop_peer_measurement(wpa_s);
+		os_free(wpa_s->nan_ranging_params);
+		wpa_s->nan_ranging_params = NULL;
+	}
+
+	params = os_zalloc(sizeof(*params));
+	if (!params)
+		return;
+
+	params->action = PR_PASN_AND_RANGING;
+	os_memcpy(params->peer_addr, peer_addr, ETH_ALEN);
+	os_memcpy(params->src_addr, wpa_s->own_addr, ETH_ALEN);
+	params->freq = negotiated_params->freq;
+	params->ranging_role = is_initiator ? 1 : 0;
+
+	params->ftms_per_burst = negotiated_params->burst_size;
+
+	params->ranging_op_class = negotiated_params->op_class;
+	params->channel_width = channel_width;
+	params->format_bw = format_bw;
+	params->center_freq1 = center_freq1;
+	params->center_freq2 = center_freq2;
+
+	/* FTM parameters: set defaults for non-negotiated values */
+	params->burst_period = DEFAULT_NAN_FTM_BURST_PERIOD;
+	params->num_bursts_exp = DEFAULT_NAN_FTM_NUM_BURSTS_EXP;
+	params->burst_duration = negotiated_params->burst_duration ?
+		negotiated_params->burst_duration : DEFAULT_NAN_FTM_BURST_DURATION;
+
+	wpa_s->nan_ranging_params = params;
+
+	/* Program the driver */
+	ret = wpa_drv_start_peer_measurement(wpa_s, peer_addr, params->freq,
+					     negotiated_params->channel,
+					     negotiated_params->bw, params);
+	if (ret) {
+		wpa_printf(MSG_ERROR,
+			   "NAN: Failed to start peer measurement: %d", ret);
+		os_free(wpa_s->nan_ranging_params);
+		wpa_s->nan_ranging_params = NULL;
+	}
+}
+#endif /* CONFIG_NAN */
+
+
 static struct wpa_supplicant *
 wpas_nan_get_mgmt_iface(struct wpa_supplicant *wpa_s)
 {
@@ -4725,7 +4846,6 @@ wpas_nan_get_mgmt_iface(struct wpa_supplicant *wpa_s)
 
 	return wpa_s;
 }
-#endif /* CONFIG_NAN */
 
 void wpas_nan_de_rx_sdf(struct wpa_supplicant *wpa_s, const u8 *src,
 			const u8 *a3, unsigned int freq,
@@ -5223,5 +5343,162 @@ void wpas_nan_data_interface_removed(struct wpa_supplicant *wpa_s)
 
 	if (nan_dev_wpas)
 		nan_terminate_ndi_ndps(nan_dev_wpas->nan, wpa_s->own_addr);
+}
+
+
+void wpas_nan_measurement_result(struct wpa_supplicant *wpa_s,
+				 struct peer_measurement_result *res)
+{
+	if (!res)
+		return;
+
+	wpa_printf(MSG_DEBUG, "NAN: Ranging result from " MACSTR " status=%u",
+		   MAC2STR(res->addr), res->status);
+
+	if (res->status == 0 && res->ftm.has_data && !res->ftm.fail) {
+		wpa_msg(wpa_s, MSG_INFO, "NAN-RANGE-RESULT peer=" MACSTR
+			" status=0 distance_mm=%lld rssi=%d",
+			MAC2STR(res->addr), (long long)res->ftm.dist_avg,
+			res->ftm.rssi_avg);
+	} else {
+		wpa_msg(wpa_s, MSG_INFO, "NAN-RANGE-RESULT peer=" MACSTR
+			" status=1", MAC2STR(res->addr));
+	}
+
+	/* If this is the final result, clean up */
+	if (res->final) {
+		wpa_printf(MSG_DEBUG, "NAN: Ranging session complete");
+		wpa_drv_stop_peer_measurement(wpa_s);
+	}
+}
+
+
+void wpas_nan_measurement_complete(struct wpa_supplicant *wpa_s,
+				   struct peer_measurement_complete *complete)
+{
+	wpa_printf(MSG_DEBUG, "NAN: Peer measurement complete cookie=%llu",
+		   (unsigned long long) complete->cookie);
+
+	if (wpa_s->nan_ranging_params) {
+		if (wpa_s->nan_ranging_params->cookie == complete->cookie) {
+			wpa_printf(MSG_DEBUG,
+				   "NAN: Clearing ranging params for cookie %llu",
+				   (unsigned long long) complete->cookie);
+			os_free(wpa_s->nan_ranging_params);
+			wpa_s->nan_ranging_params = NULL;
+		} else {
+			wpa_printf(MSG_DEBUG,
+				   "NAN: Complete cookie mismatch - expected %llu, got %llu. Ignoring.",
+				   (unsigned long long)
+				   wpa_s->nan_ranging_params->cookie,
+				   (unsigned long long) complete->cookie);
+		}
+	}
+}
+
+
+int wpas_nan_range(struct wpa_supplicant *wpa_s, char *cmd)
+{
+	struct nan_ranging_params params;
+	u8 peer_addr[ETH_ALEN];
+	char *token, *context = NULL;
+	char *pos;
+	int burst_size = DEFAULT_NAN_FTM_BURST_SIZE;
+	int val;
+
+	os_memset(&params, 0, sizeof(params));
+	os_memset(peer_addr, 0, ETH_ALEN);
+
+	if (!wpa_s->nan) {
+		wpa_printf(MSG_INFO, "NAN: NAN not initialized");
+		return -1;
+	}
+
+	/* Parse command parameters */
+	while ((token = str_token(cmd, " ", &context))) {
+		pos = os_strchr(token, '=');
+		if (!pos) {
+			wpa_printf(MSG_INFO,
+				   "NAN: Invalid parameter format: %s",
+				   token);
+			return -1;
+		}
+		*pos++ = '\0';
+
+		if (os_strcmp(token, "peer") == 0) {
+			if (hwaddr_aton(pos, peer_addr) < 0) {
+				wpa_printf(MSG_DEBUG,
+					   "NAN: Invalid peer address");
+				return -1;
+			}
+		} else if (os_strcmp(token, "burst_size") == 0) {
+			val = atoi(pos);
+			if (val <= 0 || val > 31) {
+				wpa_printf(MSG_INFO,
+					   "NAN: Invalid burst_size %d (expected 1..31)",
+					   val);
+				return -1;
+			}
+			burst_size = val;
+		} else if (os_strcmp(token, "burst_duration") == 0) {
+			val = atoi(pos);
+			if (val < 0 || val > 15) {
+				wpa_printf(MSG_INFO,
+					   "NAN: Invalid burst_duration %d (expected 0..15)",
+					   val);
+				return -1;
+			}
+			params.burst_duration = val;
+		} else if (os_strcmp(token, "freq") == 0) {
+			val = atoi(pos);
+			if (val < 0) {
+				wpa_printf(MSG_INFO, "NAN: Invalid freq %d",
+					   val);
+				return -1;
+			}
+			params.freq = val;
+		} else if (os_strcmp(token, "channel") == 0) {
+			val = atoi(pos);
+			if (val < 0 || val > 255) {
+				wpa_printf(MSG_INFO,
+					   "NAN: Invalid channel %d", val);
+				return -1;
+			}
+			params.channel = val;
+		} else if (os_strcmp(token, "op_class") == 0) {
+			val = atoi(pos);
+			if (val < 0 || val > 255) {
+				wpa_printf(MSG_INFO,
+					   "NAN: Invalid op_class %d", val);
+				return -1;
+			}
+			params.op_class = val;
+		} else if (os_strcmp(token, "bw") == 0) {
+			val = atoi(pos);
+			if (val < 0) {
+				wpa_printf(MSG_INFO, "NAN: Invalid bw %d",
+					   val);
+				return -1;
+			}
+			params.bw = val;
+		} else {
+			wpa_printf(MSG_INFO, "NAN: Unknown parameter: %s",
+				   token);
+			return -1;
+		}
+	}
+
+	if (is_zero_ether_addr(peer_addr)) {
+		wpa_printf(MSG_INFO, "NAN: Missing required parameter: peer");
+		return -1;
+	}
+
+	params.burst_size = burst_size;
+
+	/* We leave freq, channel, op_class, and bw as 0 if not specified,
+	 * letting nan_range_request choose defaults from the local schedule.
+	 */
+
+	return nan_range_request(wpa_s->nan, peer_addr, &params);
 }
 #endif /* CONFIG_NAN */

@@ -10,6 +10,8 @@
 #ifndef NAN_SUPPLICANT_H
 #define NAN_SUPPLICANT_H
 
+struct peer_measurement_result;
+
 /* NAN synchronization only */
 #ifdef CONFIG_NAN
 
@@ -44,6 +46,11 @@ int wpas_nan_bootstrap_request(struct wpa_supplicant *wpa_s, char *cmd);
 int wpas_nan_bootstrap_reset(struct wpa_supplicant *wpa_s, char *cmd);
 bool wpas_nan_is_peer_paired(struct wpa_supplicant *wpa_s, const u8 *peer_addr);
 void wpas_nan_data_interface_removed(struct wpa_supplicant *wpa_s);
+void wpas_nan_measurement_result(struct wpa_supplicant *wpa_s,
+				 struct peer_measurement_result *res);
+void wpas_nan_measurement_complete(struct wpa_supplicant *wpa_s,
+				   struct peer_measurement_complete *complete);
+int wpas_nan_range(struct wpa_supplicant *wpa_s, char *cmd);
 
 #ifdef CONFIG_PASN
 int wpas_nan_pair(struct wpa_supplicant *wpa_s, const u8 *peer_addr,
@@ -114,16 +121,22 @@ static inline void wpas_nan_rx_naf(struct wpa_supplicant *wpa_s,
 				   size_t len)
 {}
 
-static inline bool wpas_nan_is_peer_paired(struct wpa_supplicant *wpa_s,
-					  const u8 *peer_addr)
-{
-	return false;
-}
-
 static inline void
 wpas_nan_chan_evacuation(struct wpa_supplicant *wpa_s,
 			 union wpa_event_data *data)
 {}
+
+static inline void wpas_nan_measurement_result(struct wpa_supplicant *wpa_s,
+					       struct peer_measurement_result *res)
+{}
+static inline void wpas_nan_measurement_complete(struct wpa_supplicant *wpa_s,
+						 struct peer_measurement_complete *complete)
+{}
+
+static inline int wpas_nan_range(struct wpa_supplicant *wpa_s, char *cmd)
+{
+	return -1;
+}
 
 #endif /* CONFIG_NAN */
 
@@ -188,6 +201,12 @@ static inline int wpas_nan_tx_status(struct wpa_supplicant *wpa_s,
 				     u8 acked)
 {
 	return -1;
+}
+
+static inline bool wpas_nan_is_peer_paired(struct wpa_supplicant *wpa_s,
+					  const u8 *peer_addr)
+{
+	return false;
 }
 
 #endif /* CONFIG_NAN_USD || CONFIG_NAN */

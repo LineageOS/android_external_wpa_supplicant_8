@@ -905,6 +905,12 @@ int nan_get_status(struct nan_data *nan, char *buf, size_t buflen);
 int nan_peer_dump_ndps_to_buf(struct nan_data *nan, const u8 *addr,
 			      char *buf, size_t buflen);
 void nan_terminate_ndi_ndps(struct nan_data *nan, const u8 *ndi_addr);
+int nan_range_request(struct nan_data *nan, const u8 *peer_addr,
+		      struct nan_ranging_params *params);
+int wpas_pr_op_class_to_chan_params(u8 op_class, u8 op_channel,
+				    u32 *center_freq1,
+				    u32 *center_freq2,
+				    u16 *channel_width);
 
 #ifdef CONFIG_PASN
 int nan_pairing_add_attrs(struct nan_data *nan_data, struct wpabuf *buf);
