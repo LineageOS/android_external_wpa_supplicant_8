@@ -4690,7 +4690,21 @@ wpas_nan_de_discovery_result(void *ctx, struct nan_discovery_result *res,
 		params.op_class = res->ranging_op_class;
 		params.bw = res->ranging_bw;
 
-		if (nan_range_request(wpa_s->nan, res->peer_addr, &params) < 0) {
+		if (!wpa_s->driver->start_peer_measurement ||
+		    !wpa_s->conf->nan_ranging_supported) {
+			wpa_printf(MSG_INFO,
+				   "NAN: Ranging not supported (pmsr_support:%d, nan_ranging_supported:%d)",
+				   !!wpa_s->driver->start_peer_measurement,
+				   wpa_s->conf->nan_ranging_supported);
+			if (res->ranging_indication_type != 0) {
+				wpa_printf(MSG_ERROR,
+					   "NAN: Discarding geofenced discovery match, missing ranging support");
+				return;
+			}
+			wpa_printf(MSG_DEBUG,
+				   "NAN: Missing ranging support, fallback to immediate notification"
+				   " for non-geofenced discovery");
+		} else if (nan_range_request(wpa_s->nan, res->peer_addr, &params) < 0) {
 			if (res->ranging_indication_type == 0) {
 				wpa_printf(MSG_ERROR,"NAN: Failed to trigger ranging,"
 					" fallback to immediate notification for non-geofenced discovery");
@@ -5000,7 +5014,6 @@ void wpas_nan_de_ranging_negotiated(void *ctx, const u8 *peer_addr,
 	params->freq = negotiated_params->freq;
 	params->ranging_role = is_initiator ? PR_ISTA_SUPPORT : PR_RSTA_SUPPORT;
 	params->ranging_type = PR_EDCA_BASED_RANGING;
-
 	params->ftms_per_burst = negotiated_params->burst_size;
 	params->ingress_threshold = (u64)negotiated_params->ingress_distance_cm * 10;
 	params->egress_threshold = (u64)negotiated_params->egress_distance_cm * 10;
@@ -5027,6 +5040,24 @@ void wpas_nan_de_ranging_negotiated(void *ctx, const u8 *peer_addr,
 			   "NAN: Failed to start peer measurement: %d", ret);
 		os_free(wpa_s->nan_ranging_params);
 		wpa_s->nan_ranging_params = NULL;
+
+		pending = wpas_nan_find_pending_discovery(wpa_s, peer_addr);
+		if (pending) {
+			if (pending->ranging_indication_type == 0) {
+				wpa_printf(MSG_ERROR,
+					"NAN: Failed to start measurement, sending fallback notification type=%u",
+					pending->ranging_indication_type);
+				wpas_nan_notify_pending_discovery(wpa_s, pending, 0, 0);
+			} else {
+				wpa_printf(MSG_ERROR,
+					"NAN: Failed to start measurement, discarding match type=%u",
+					pending->ranging_indication_type);
+			}
+			dl_list_del(&pending->list);
+			os_free(pending->ssi);
+			os_free(pending->match_filter);
+			os_free(pending);
+		}
 	}
 }
 #endif /* CONFIG_NAN */
