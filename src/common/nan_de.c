@@ -591,7 +591,7 @@ static void nan_de_tx_sdf(struct nan_de *de, struct nan_de_service *srv,
 	}
 
 	/* Service Descriptor Extension attribute */
-	if (srv->type == NAN_DE_PUBLISH || ssi) {
+	if (srv->type == NAN_DE_PUBLISH || srv->type == NAN_DE_SUBSCRIBE || ssi) {
 		if (srv->type == NAN_DE_PUBLISH) {
 			if (srv->publish.fsd)
 				sdea_ctrl |= NAN_SDEA_CTRL_FSD_REQ;
@@ -604,6 +604,15 @@ static void nan_de_tx_sdf(struct nan_de *de, struct nan_de_service *srv,
 				if (srv->cipher_suites_list &&
 				    srv->security_required)
 					sdea_ctrl |= NAN_SDEA_CTRL_SECURITY_REQ;
+			}
+			if (srv->publish.proximity_ranging) {
+				sdea_ctrl |= NAN_SDEA_CTRL_RANGING_REQ;
+				sdea_ctrl |= NAN_SDEA_CTRL_RANGE_LIMIT;
+			}
+		} else if (srv->type == NAN_DE_SUBSCRIBE) {
+			if (srv->subscribe.proximity_ranging) {
+				sdea_ctrl |= NAN_SDEA_CTRL_RANGING_REQ;
+				sdea_ctrl |= NAN_SDEA_CTRL_RANGE_LIMIT;
 			}
 		}
 
@@ -1736,6 +1745,13 @@ send_event:
 	res.n_cipher_suites = cipher_suite_count;
 	res.pmkid_list = pmkid_count > 0 ? pmkid_list : NULL;
 	res.pmkid_count = pmkid_count;
+
+	res.ranging_freq = srv->subscribe.ranging_freq;
+	res.ranging_channel = srv->subscribe.ranging_channel;
+	res.ranging_op_class = srv->subscribe.ranging_op_class;
+	res.ranging_bw = srv->subscribe.ranging_bw;
+
+	res.peer_ranging_req = !!(sdea_control & NAN_SDEA_CTRL_RANGING_REQ);
 
 	if (de->cb.discovery_result)
 		de->cb.discovery_result(de->cb.ctx, &res,

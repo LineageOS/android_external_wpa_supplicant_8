@@ -42,6 +42,11 @@ struct nan_discovery_result {
 	bool pairing_setup_supp;
 	bool npk_nik_caching_supp;
 	u16 pbm;
+	u32 ranging_freq;
+	u8 ranging_channel;
+	u8 ranging_op_class;
+	u8 ranging_bw;
+	bool peer_ranging_req;
 };
 
 struct nan_callbacks {
@@ -149,6 +154,10 @@ struct nan_publish_params {
 	u32 ranging_indication_type;
 	u32 ingress_distance_cm;
 	u32 egress_distance_cm;
+	u32 ranging_freq;
+	u8 ranging_channel;
+	u8 ranging_op_class;
+	u8 ranging_bw;
 
 	/* Synchronized discovery */
 	bool sync;
@@ -234,6 +243,10 @@ struct nan_subscribe_params {
 	u32 ranging_indication_type;
 	u32 ingress_distance_cm;
 	u32 egress_distance_cm;
+	u32 ranging_freq;
+	u8 ranging_channel;
+	u8 ranging_op_class;
+	u8 ranging_bw;
 
 	/* Synchronized discovery */
 	bool sync;

@@ -13066,6 +13066,54 @@ static int wpas_ctrl_nan_publish(struct wpa_supplicant *wpa_s, char *cmd,
 			continue;
 		}
 
+		if (os_strncmp(token, "ranging_freq=", 13) == 0) {
+			int val = atoi(token + 13);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_freq: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_freq = val;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_channel=", 16) == 0) {
+			int val = atoi(token + 16);
+			if (val < 0 || val > 255) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_channel: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_channel = val;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_op_class=", 17) == 0) {
+			int val = atoi(token + 17);
+			if (val < 0 || val > 255) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_op_class: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_op_class = val;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_bw=", 11) == 0) {
+			int val = atoi(token + 11);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_bw: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_bw = val;
+			continue;
+		}
+
 		wpa_printf(MSG_INFO, "CTRL: Invalid NAN_PUBLISH parameter: %s",
 			   token);
 		goto fail;
@@ -13321,6 +13369,54 @@ static int wpas_ctrl_nan_subscribe(struct wpa_supplicant *wpa_s, char *cmd,
 				goto fail;
 			}
 			params.forced_addr = forced_addr;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_freq=", 13) == 0) {
+			int val = atoi(token + 13);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_freq: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_freq = val;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_channel=", 16) == 0) {
+			int val = atoi(token + 16);
+			if (val < 0 || val > 255) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_channel: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_channel = val;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_op_class=", 17) == 0) {
+			int val = atoi(token + 17);
+			if (val < 0 || val > 255) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_op_class: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_op_class = val;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_bw=", 11) == 0) {
+			int val = atoi(token + 11);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_bw: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_bw = val;
 			continue;
 		}
 

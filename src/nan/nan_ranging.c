@@ -201,19 +201,13 @@ int nan_ranging_negotiate_committed_range_schedule(struct nan_data *nan,
 
 	/* Update params */
 	params->freq = chosen_local_chan->chan.freq;
-	if (params->freq == 5745) {
-		params->channel = 149;
-		params->op_class = 128;
-		params->bw = 80;
-	} else if (params->freq == 2437) {
-		params->channel = 6;
-		params->op_class = 81;
-		params->bw = 20;
-	} else {
-		/* Fallback defaults */
-		params->channel = 149;
-		params->op_class = 128;
-		params->bw = 80;
+	params->bw = chosen_local_chan->chan.bandwidth;
+	if (nan_get_chan_info(nan, &chosen_local_chan->chan,
+			      &params->op_class, &params->channel) != 0) {
+		wpa_printf(MSG_ERROR,
+			   "NAN: Failed to get channel info for negotiated freq %d",
+			   params->freq);
+		return -1;
 	}
 
 	wpa_printf(MSG_DEBUG, "NAN: Negotiated CRS: freq=%d, channel=%d, op_class=%d",
@@ -422,24 +416,46 @@ int nan_action_rx_ranging(struct nan_data *nan, struct nan_peer *peer,
 
 			if (nan_avail_info(nan, peer, attrs, &peer_info) == 0) {
 				struct nan_avail_entry *entry;
+				const struct oper_class_map *op;
+				struct nan_chan_entry *peer_chan;
+				u16 chan_bitmap;
+				int idx;
+				u8 chan_id;
+				int freq;
+
 				dl_list_for_each(entry, &peer_info.avail_entries, struct nan_avail_entry, list) {
 					if (entry->type == NAN_AVAIL_ENTRY_CTRL_TYPE_COMMITTED &&
 					    entry->band_chan_type == NAN_TYPE_CHANNEL &&
 					    entry->n_band_chan > 0) {
-						struct nan_chan_entry *peer_chan = &entry->band_chan[0].u.chan;
-						if (peer_chan->op_class == 128) {
-							negotiated_params.freq = 5745;
-							negotiated_params.channel = 149;
-							negotiated_params.op_class = 128;
-							negotiated_params.bw = 80;
-						} else if (peer_chan->op_class == 81) {
-							negotiated_params.freq = 2437;
-							negotiated_params.channel = 6;
-							negotiated_params.op_class = 81;
-							negotiated_params.bw = 20;
+						peer_chan = &entry->band_chan[0].u.chan;
+						/*
+						 * Parse the channel bitmap of peer channel and find the first
+						 * set to obtain the frequency of the committed ranging schedule (CRS)
+						 */
+						op = get_oper_class(NULL, peer_chan->op_class);
+						if (op) {
+							chan_bitmap = le_to_host16(peer_chan->chan_bitmap);
+							idx = ffs(chan_bitmap) - 1;
+							if (idx >= 0) {
+								chan_id = op_class_idx_to_chan(op, idx);
+								if (chan_id) {
+									freq = ieee80211_chan_to_freq(NULL,
+												peer_chan->op_class,
+												chan_id);
+									if (freq > 0) {
+										negotiated_params.freq = freq;
+										negotiated_params.channel = chan_id;
+										negotiated_params.op_class = peer_chan->op_class;
+										negotiated_params.bw =
+											op_class_to_bandwidth(peer_chan->op_class);
+									}
+								}
+							}
 						}
-						wpa_printf(MSG_DEBUG, "NAN: CRS parsed: freq=%d, channel=%d, op_class=%d",
-							   negotiated_params.freq, negotiated_params.channel,
+						wpa_printf(MSG_DEBUG,
+							   "NAN: CRS parsed: freq=%d, channel=%d, op_class=%d",
+							   negotiated_params.freq,
+							   negotiated_params.channel,
 							   negotiated_params.op_class);
 						break;
 					}
@@ -450,7 +466,8 @@ int nan_action_rx_ranging(struct nan_data *nan, struct nan_peer *peer,
 			nan_peer_flush_avail(&peer_info);
 
 			if (negotiated_params.freq == 0) {
-				wpa_printf(MSG_ERROR, "NAN: Failed to negotiate common ranging channel");
+				wpa_printf(MSG_ERROR,
+					   "NAN: Failed to negotiate common ranging channel");
 				peer->ranging_setup.state = NAN_RANGING_STATE_IDLE;
 				if (nan->cfg->ranging_negotiated) {
 					nan->cfg->ranging_negotiated(nan->cfg->cb_ctx, peer->nmi_addr,
@@ -498,37 +515,40 @@ int nan_range_request(struct nan_data *nan, const u8 *peer_addr,
 		   MAC2STR(peer_addr), params->freq);
 
 	if (params->freq == 0) {
-		/* Choose the first 5 GHz channel if available, otherwise first 2.4 GHz */
-		int fallback_24 = 0;
-		for (i = 0; i < sched->n_chans; i++) {
-			if (sched->chans[i].chan.freq == 5745) {
-				params->freq = 5745;
-				params->channel = 149;
-				params->op_class = 128;
-				params->bw = 80;
-				freq_found = true;
-				break;
+		if (sched->n_chans > 0) {
+			params->freq = sched->chans[0].chan.freq;
+			params->bw = sched->chans[0].chan.bandwidth;
+			if (nan_get_chan_info(nan, &sched->chans[0].chan,
+					      &params->op_class,
+					      &params->channel) != 0) {
+				wpa_printf(MSG_DEBUG,
+					   "NAN: Failed to get channel info for default freq %d",
+					   params->freq);
+				return -1;
 			}
-			if (sched->chans[i].chan.freq == 2437) {
-				fallback_24 = 2437;
-			}
-		}
-		if (!freq_found && fallback_24) {
-			params->freq = 2437;
-			params->channel = 6;
-			params->op_class = 81;
-			params->bw = 20;
 			freq_found = true;
-		}
-		if (!freq_found) {
+		} else {
 			wpa_printf(MSG_DEBUG,
-				"NAN: No usable channel found in local schedule for default ranging");
+				   "NAN: Local schedule is empty, cannot choose default freq");
 			return -1;
 		}
 	} else {
 		/* Check if the requested frequency is in our local schedule */
 		for (i = 0; i < sched->n_chans; i++) {
 			if (sched->chans[i].chan.freq == params->freq) {
+				if (params->bw == 0)
+					params->bw = sched->chans[i].chan.bandwidth;
+				if (params->channel == 0 || params->op_class == 0) {
+					if (nan_get_chan_info(nan,
+							      &sched->chans[i].chan,
+							      &params->op_class,
+							      &params->channel) != 0) {
+						wpa_printf(MSG_DEBUG,
+							   "NAN: Failed to get channel info for freq %d",
+							   params->freq);
+						return -1;
+					}
+				}
 				freq_found = true;
 				if (!params->channel || !params->op_class || !params->bw) {
 					if (params->freq == 5745) {

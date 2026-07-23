@@ -580,66 +580,83 @@ static u16 nan_add_avail_entry(struct nan_data *nan,
 }
 
 
-int nan_get_chan_bm(struct nan_data *nan, const struct nan_sched_chan *chan,
-		    u8 *op_class, u16 *chan_bm, u16 *pri_chan_bm)
+int nan_get_chan_info(struct nan_data *nan, const struct nan_sched_chan *chan,
+		      u8 *op_class, u8 *channel)
 {
-	u8 channel;
 	enum hostapd_hw_mode mode;
-	int ret, sec_channel_offset;
-	int freq_offsset = chan->freq - chan->center_freq1;
-	u32 idx;
+	int freq_offset = chan->freq - chan->center_freq1;
+	int sec_channel_offset;
 	enum oper_chan_width bandwidth;
 
 	switch (chan->bandwidth) {
 	case 20:
 	case 40:
 	default:
-		*pri_chan_bm = 0;
 		bandwidth = CONF_OPER_CHWIDTH_USE_HT;
 		break;
 	case 80:
 		bandwidth = CONF_OPER_CHWIDTH_80MHZ;
-
-		idx = (freq_offsset + 30) / 20;
-		*pri_chan_bm = BIT(idx);
 		break;
 	case 160:
-		if (chan->center_freq2) {
+		if (chan->center_freq2)
 			bandwidth = CONF_OPER_CHWIDTH_80P80MHZ;
-
-			/* TODO: Need to support auxiliary channel bitmap */
-			idx = (freq_offsset + 30) / 20;
-			*pri_chan_bm = BIT(idx);
-		} else {
+		else
 			bandwidth = CONF_OPER_CHWIDTH_160MHZ;
-			idx = (freq_offsset + 70) / 20;
-			*pri_chan_bm = BIT(idx);
-		}
 		break;
 	}
 
-	if (freq_offsset > 0)
+	if (freq_offset > 0)
 		sec_channel_offset = 1;
-	else if (freq_offsset < 0)
+	else if (freq_offset < 0)
 		sec_channel_offset = -1;
 	else
 		sec_channel_offset = 0;
 
-	wpa_printf(MSG_DEBUG,
-		   "NAN: Get chan bm: freq=%d, center_freq1=%d, bandwidth=%u, sec_channel_offset=%d",
-		   chan->freq, chan->center_freq1, chan->bandwidth,
-		   freq_offsset);
-
-	/* For bandwidths >= 80 need to use the center frequency */
 	mode = ieee80211_freq_to_channel_ext(bandwidth ==
 					     CONF_OPER_CHWIDTH_USE_HT ?
 					     chan->freq : chan->center_freq1,
 					     sec_channel_offset,
-					     bandwidth, op_class, &channel);
+					     bandwidth, op_class, channel);
 	if (mode == NUM_HOSTAPD_MODES) {
-		wpa_printf(MSG_DEBUG,
-			   "NAN: Cannot get channel and op_class");
+		wpa_printf(MSG_DEBUG, "NAN: Cannot get channel and op_class");
 		return -1;
+	}
+
+	return 0;
+}
+
+
+int nan_get_chan_bm(struct nan_data *nan, const struct nan_sched_chan *chan,
+		    u8 *op_class, u16 *chan_bm, u16 *pri_chan_bm)
+{
+	u8 channel;
+	int ret;
+	int freq_offset = chan->freq - chan->center_freq1;
+	u32 idx;
+
+	if (nan_get_chan_info(nan, chan, op_class, &channel) < 0)
+		return -1;
+
+	switch (chan->bandwidth) {
+	case 20:
+	case 40:
+	default:
+		*pri_chan_bm = 0;
+		break;
+	case 80:
+		idx = (freq_offset + 30) / 20;
+		*pri_chan_bm = BIT(idx);
+		break;
+	case 160:
+		if (chan->center_freq2) {
+			/* TODO: Need to support auxiliary channel bitmap */
+			idx = (freq_offset + 30) / 20;
+			*pri_chan_bm = BIT(idx);
+		} else {
+			idx = (freq_offset + 70) / 20;
+			*pri_chan_bm = BIT(idx);
+		}
+		break;
 	}
 
 	wpa_printf(MSG_DEBUG, "NAN: Derived op_class=%u, channel=%u",
