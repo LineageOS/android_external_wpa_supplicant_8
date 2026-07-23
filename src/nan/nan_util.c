@@ -532,6 +532,8 @@ static u16 nan_add_avail_entry(struct nan_data *nan,
 			       u8 prim_chan_bm, struct wpabuf *buf)
 {
 	u16 ctrl;
+	wpa_printf(MSG_DEBUG, "NAN: nan_add_avail_entry: type=%u op_class=%u chan_bm=0x%x",
+		   type, op_class, chan_bm);
 	u8 chan_ctrl;
 	u8 *len_ptr;
 	u8 nss = BITS(nan->cfg->dev_capa.n_antennas, NAN_DEV_CAPA_RX_ANT_MASK,

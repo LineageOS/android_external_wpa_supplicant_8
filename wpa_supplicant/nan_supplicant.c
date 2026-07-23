@@ -18,6 +18,7 @@
 #include "wpa_supplicant_i.h"
 #include "driver_i.h"
 #include "nan/nan.h"
+#include "nan/nan_i.h"
 #include "config.h"
 #include "offchannel.h"
 #include "notify.h"
@@ -812,6 +813,8 @@ static int wpas_nan_send_naf_cb(void *ctx, const u8 *dst, const u8 *src,
 	struct wpa_supplicant *wpa_s = ctx;
 	const u8 *a2;
 	int ret;
+	unsigned int freq = 0;
+	struct nan_peer *peer;
 
 	a2 = src ? src : wpa_s->own_addr;
 
@@ -827,11 +830,18 @@ static int wpas_nan_send_naf_cb(void *ctx, const u8 *dst, const u8 *src,
 		}
 	}
 
-	wpa_printf(MSG_DEBUG, "NAN: Send NAF - dst=" MACSTR " src=" MACSTR
-		   " cluster_id=" MACSTR, MAC2STR(dst), MAC2STR(a2),
-		   MAC2STR(cluster_id));
+	peer = nan_get_peer(wpa_s->nan, dst);
+	if (peer && peer->ranging_setup.state != NAN_RANGING_STATE_IDLE) {
+		freq = peer->ranging_setup.params.freq;
+		wpa_printf(MSG_DEBUG, "NAN: Use ranging freq %u MHz for NAF to " MACSTR,
+			   freq, MAC2STR(dst));
+	}
 
-	ret = wpa_drv_send_action(wpa_s, 0, 0, dst, a2, cluster_id,
+	wpa_printf(MSG_DEBUG, "NAN: Send NAF - dst=" MACSTR " src=" MACSTR
+		   " cluster_id=" MACSTR " freq=%u", MAC2STR(dst), MAC2STR(a2),
+		   MAC2STR(cluster_id), freq);
+
+	ret = wpa_drv_send_action(wpa_s, freq, freq ? 200 : 0, dst, a2, cluster_id,
 				  wpabuf_head(buf), wpabuf_len(buf), 1);
 	if (ret)
 		wpa_printf(MSG_DEBUG,
@@ -4680,15 +4690,47 @@ wpas_nan_de_discovery_result(void *ctx, struct nan_discovery_result *res,
 
 	if (res->perform_ranging) {
 		struct nan_ranging_params params;
+		if (wpas_nan_find_pending_discovery(wpa_s, res->peer_addr)) {
+			wpa_printf(MSG_DEBUG, "NAN: Ranging already in progress for peer " MACSTR
+					", ignore new trigger",
+					MAC2STR(res->peer_addr));
+			return;
+		}
+#ifdef CONFIG_NAN
+		if (wpa_s->nan && !nan_get_peer(wpa_s->nan, res->peer_addr)) {
+			wpa_printf(MSG_DEBUG, "NAN: Peer " MACSTR " not in list, adding it before ranging",
+				MAC2STR(res->peer_addr));
+			if (res->raw_buf) {
+				nan_add_peer(wpa_s->nan, res->peer_addr, res->raw_buf, res->raw_buf_len);
+			} else {
+				wpa_printf(MSG_DEBUG, "NAN: No raw buffer to add peer");
+			}
+		}
+#endif /* CONFIG_NAN */
 		os_memset(&params, 0, sizeof(params));
 		params.ingress_distance_cm = res->ingress_distance_cm;
 		params.egress_distance_cm = res->egress_distance_cm;
 		params.ranging_indication_type = res->ranging_indication_type;
 		params.burst_size = DEFAULT_NAN_FTM_BURST_SIZE;
 		params.freq = res->ranging_freq;
+		if (params.freq == 0) {
+			if (wpas_nan_is_freq_allowed(wpa_s, 5745)) {
+				params.freq = 5745;
+				params.bw = 20;
+			} else if (wpas_nan_is_freq_allowed(wpa_s, 5220)) {
+				params.freq = 5220;
+				params.bw = 20;
+			} else {
+				params.freq = 2437;
+				params.bw = 20;
+			}
+			wpa_printf(MSG_DEBUG, "NAN: Chosen default ranging freq %d MHz (bw %d)",
+				   params.freq, params.bw);
+		} else {
+			params.bw = res->ranging_bw;
+		}
 		params.channel = res->ranging_channel;
 		params.op_class = res->ranging_op_class;
-		params.bw = res->ranging_bw;
 
 		if (!wpa_s->driver->start_peer_measurement ||
 		    !wpa_s->conf->nan_ranging_supported) {
@@ -5085,8 +5127,13 @@ void wpas_nan_de_rx_sdf(struct wpa_supplicant *wpa_s, const u8 *src,
 	bool store_peer;
 
 	if (!wpa_s->nan_mgmt) {
-		/* Find NAN interface if packet rxed on wifi interface */
-		wpa_s = wpas_nan_get_mgmt_iface(wpa_s);
+		struct wpa_supplicant *mgmt_wpa_s = wpas_nan_get_mgmt_iface(wpa_s);
+		if (mgmt_wpa_s && mgmt_wpa_s != wpa_s) {
+			wpa_printf(MSG_DEBUG, "NAN: Drop SDF on %s because dedicated mgmt interface %s exists",
+				   wpa_s->ifname, mgmt_wpa_s->ifname);
+			return;
+		}
+		wpa_s = mgmt_wpa_s;
 	}
 
 	if (!wpa_s->nan_de)
@@ -5129,9 +5176,9 @@ int wpas_nan_publish(struct wpa_supplicant *wpa_s, const char *service_name,
 	if (!wpa_s->nan_de)
 		return -1;
 
-	if (params->proximity_ranging && !params->solicited) {
+	if (params->proximity_ranging && !params->solicited && !params->sync) {
 		wpa_printf(MSG_INFO,
-			   "PR unsolicited publish service discovery not allowed");
+			   "PR unsolicited publish service discovery not allowed for USD");
 		return -1;
 	}
 
@@ -5157,19 +5204,13 @@ int wpas_nan_publish(struct wpa_supplicant *wpa_s, const char *service_name,
 				   "NAN: Sync discovery is not supported for P2P");
 			return -1;
 		}
-
-		if (params->proximity_ranging) {
-			wpa_printf(MSG_INFO,
-				   "NAN: Sync discovery is not supported for PR");
-			return -1;
-		}
 	}
 #endif /* CONFIG_NAN */
 
 	if (p2p) {
 		elems = wpas_p2p_usd_elems(wpa_s, service_name);
 		addr = wpa_s->global->p2p_dev_addr;
-	} else if (params->proximity_ranging) {
+	} else if (params->proximity_ranging && !params->sync) {
 		const u8 *src = params->forced_addr ?
 			params->forced_addr : wpa_s->own_addr;
 
@@ -5293,9 +5334,9 @@ int wpas_nan_subscribe(struct wpa_supplicant *wpa_s,
 	if (!wpa_s->nan_de)
 		return -1;
 
-	if (params->proximity_ranging && !params->active) {
+	if (params->proximity_ranging && !params->active && !params->sync) {
 		wpa_printf(MSG_INFO,
-			   "PR passive subscriber service discovery not allowed");
+			   "PR passive subscriber service discovery not allowed for USD");
 		return -1;
 	}
 
@@ -5320,19 +5361,13 @@ int wpas_nan_subscribe(struct wpa_supplicant *wpa_s,
 				   "NAN: Sync discovery is not supported for P2P (subscribe)");
 			return -1;
 		}
-
-		if (params->proximity_ranging) {
-			wpa_printf(MSG_INFO,
-				   "NAN: Sync discovery is not supported for PR (subscribe)");
-			return -1;
-		}
 	}
 #endif /* CONFIG_NAN */
 
 	if (p2p) {
 		elems = wpas_p2p_usd_elems(wpa_s, service_name);
 		addr = wpa_s->global->p2p_dev_addr;
-	} else if (params->proximity_ranging) {
+	} else if (params->proximity_ranging && !params->sync) {
 		const u8 *src = params->forced_addr ?
 			params->forced_addr : wpa_s->own_addr;
 

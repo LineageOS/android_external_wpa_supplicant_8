@@ -897,7 +897,8 @@ static inline void nan_pairing_deinit_peer(struct nan_peer *peer)
 int nan_action_send(struct nan_data *nan, struct nan_peer *peer,
 			    enum nan_subtype subtype);
 int nan_avail_info(struct nan_data *nan, struct nan_peer *peer,
-			    struct nan_attrs *attrs, struct nan_peer_info *info);
+			    struct nan_attrs *attrs, struct nan_peer_info *info,
+			    int ignore_duplicate);
 void nan_peer_flush_avail(struct nan_peer_info *info);
 int nan_ranging_action_build(struct nan_data *nan, struct nan_peer *peer,
 				enum nan_subtype subtype, struct wpabuf *buf);

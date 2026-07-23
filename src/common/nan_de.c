@@ -1760,6 +1760,8 @@ send_event:
 	}
 
 	res.peer_ranging_req = !!(sdea_control & NAN_SDEA_CTRL_RANGING_REQ);
+	res.raw_buf = buf;
+	res.raw_buf_len = buf_len;
 
 	if (de->cb.discovery_result)
 		de->cb.discovery_result(de->cb.ctx, &res,
@@ -2784,6 +2786,8 @@ void nan_de_dw_trigger(struct nan_de *de, int freq)
 
 void nan_de_set_cluster_id(struct nan_de *de, const u8 *cluster_id)
 {
+	if (!de)
+		return;
 	if (cluster_id) {
 		os_memcpy(de->cluster_id, cluster_id, ETH_ALEN);
 		de->cluster_id_set = true;

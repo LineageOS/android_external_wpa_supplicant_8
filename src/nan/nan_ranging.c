@@ -58,6 +58,7 @@ int nan_ranging_action_build(struct nan_data *nan, struct nan_peer *peer,
 		struct nan_schedule *sched = &nan->sched;
 		int req_freq = peer->ranging_setup.params.freq;
 		struct nan_chan_schedule *chan_sched = NULL;
+		struct nan_chan_schedule dummy_chan_sched;
 		int i;
 
 		for (i = 0; i < sched->n_chans; i++) {
@@ -75,8 +76,24 @@ int nan_ranging_action_build(struct nan_data *nan, struct nan_peer *peer,
 							NAN_AVAIL_ENTRY_CTRL_TYPE_COND,
 							1, chan_sched, buf, true);
 		} else {
-			wpa_printf(MSG_ERROR, "NAN: Requested freq %d not in local schedule during build",
-				req_freq);
+			wpa_printf(MSG_DEBUG, "NAN: Requested freq %d not in local schedule during build,"
+				" using dummy always-awake availability", req_freq);
+			os_memset(&dummy_chan_sched, 0, sizeof(dummy_chan_sched));
+			dummy_chan_sched.chan.freq = req_freq;
+			dummy_chan_sched.chan.center_freq1 = req_freq;
+			dummy_chan_sched.chan.bandwidth = 20;
+			dummy_chan_sched.map_id = 1;
+
+			dummy_chan_sched.committed.duration = 0;
+			dummy_chan_sched.committed.period = 1;
+			dummy_chan_sched.committed.offset = 0;
+			dummy_chan_sched.committed.len = 1;
+			dummy_chan_sched.committed.bitmap[0] = 0xFF;
+
+			nan_add_avail_attrs(nan, 1, // sequence_id
+						2, // map_ids_bitmap (bit 1 set, map_id=1)
+						NAN_AVAIL_ENTRY_CTRL_TYPE_COND,
+						1, &dummy_chan_sched, buf, true);
 		}
 	} else if (subtype == NAN_SUBTYPE_RANGING_RESPONSE) {
 		if (peer->ranging_setup.has_committed_sched) {
@@ -92,6 +109,18 @@ int nan_ranging_action_build(struct nan_data *nan, struct nan_peer *peer,
 }
 
 
+static bool is_freq_in_channels(const struct nan_channels *chans, int freq)
+{
+	unsigned int i;
+	for (i = 0; i < chans->n_chans; i++) {
+		int f = ieee80211_chan_to_freq(NULL, chans->chans[i].op_class, chans->chans[i].channel);
+		if (f == freq)
+			return true;
+	}
+	return false;
+}
+
+
 int nan_ranging_negotiate_committed_range_schedule(struct nan_data *nan,
 				struct nan_peer *peer,
 				struct dl_list *peer_avail,
@@ -103,6 +132,7 @@ int nan_ranging_negotiate_committed_range_schedule(struct nan_data *nan,
 	struct nan_chan_schedule *chosen_local_chan = NULL;
 	struct nan_avail_entry *chosen_peer_entry = NULL;
 	struct nan_time_bitmap intersected_tbm;
+	struct nan_chan_schedule dummy_local_chan;
 	int i, k;
 	u8 local_op_class;
 	u16 local_chan_bm, local_pri_chan_bm;
@@ -110,51 +140,15 @@ int nan_ranging_negotiate_committed_range_schedule(struct nan_data *nan,
 
 	wpa_printf(MSG_DEBUG, "NAN: Negotiating CRS with peer " MACSTR, MAC2STR(peer->nmi_addr));
 
-	/* First pass: prefer 5 GHz (Op Class 128) */
-	for (i = 0; i < local_sched->n_chans; i++) {
-		struct nan_chan_schedule *local_chan = &local_sched->chans[i];
-		if (nan_get_chan_bm(nan, &local_chan->chan, &local_op_class,
-				&local_chan_bm, &local_pri_chan_bm) != 0)
-			continue;
-
-		if (local_op_class != 128)
-			continue;
-
-		dl_list_for_each(peer_entry, peer_avail, struct nan_avail_entry, list) {
-			if (peer_entry->band_chan_type != NAN_TYPE_CHANNEL)
-				continue;
-
-			for (k = 0; k < peer_entry->n_band_chan; k++) {
-				struct nan_chan_entry *peer_chan = &peer_entry->band_chan[k].u.chan;
-				if (peer_chan->op_class == local_op_class &&
-				    (le_to_host16(peer_chan->chan_bitmap) & local_chan_bm)) {
-					if (nan_intersect_time_bitmap(&peer_entry->tbm,
-							&local_chan->committed, &intersected_tbm) ||
-					    nan_intersect_time_bitmap(&peer_entry->tbm,
-							&local_chan->conditional, &intersected_tbm)) {
-						chosen_local_chan = local_chan;
-						chosen_peer_entry = peer_entry;
-						found = true;
-						break;
-					}
-				}
-			}
-			if (found)
-				break;
-		}
-		if (found)
-			break;
-	}
-
-	/* Second pass: fallback to 2.4 GHz (Op Class 81) */
-	if (!found) {
+	if (local_sched->n_chans > 0) {
+		/* First pass: prefer 5 GHz (Op Class 128) */
 		for (i = 0; i < local_sched->n_chans; i++) {
 			struct nan_chan_schedule *local_chan = &local_sched->chans[i];
 			if (nan_get_chan_bm(nan, &local_chan->chan, &local_op_class,
 					&local_chan_bm, &local_pri_chan_bm) != 0)
 				continue;
 
-			if (local_op_class != 81)
+			if (local_op_class != 128)
 				continue;
 
 			dl_list_for_each(peer_entry, peer_avail, struct nan_avail_entry, list) {
@@ -182,6 +176,177 @@ int nan_ranging_negotiate_committed_range_schedule(struct nan_data *nan,
 			if (found)
 				break;
 		}
+
+		/* Second pass: fallback to 2.4 GHz (Op Class 81) */
+		if (!found) {
+			for (i = 0; i < local_sched->n_chans; i++) {
+				struct nan_chan_schedule *local_chan = &local_sched->chans[i];
+				if (nan_get_chan_bm(nan, &local_chan->chan, &local_op_class,
+						&local_chan_bm, &local_pri_chan_bm) != 0)
+					continue;
+
+				if (local_op_class != 81)
+					continue;
+
+				dl_list_for_each(peer_entry, peer_avail, struct nan_avail_entry, list) {
+					if (peer_entry->band_chan_type != NAN_TYPE_CHANNEL)
+						continue;
+
+					for (k = 0; k < peer_entry->n_band_chan; k++) {
+						struct nan_chan_entry *peer_chan = &peer_entry->band_chan[k].u.chan;
+						if (peer_chan->op_class == local_op_class &&
+						    (le_to_host16(peer_chan->chan_bitmap) & local_chan_bm)) {
+							if (nan_intersect_time_bitmap(&peer_entry->tbm,
+									&local_chan->committed, &intersected_tbm) ||
+							    nan_intersect_time_bitmap(&peer_entry->tbm,
+									&local_chan->conditional, &intersected_tbm)) {
+								chosen_local_chan = local_chan;
+								chosen_peer_entry = peer_entry;
+								found = true;
+								break;
+							}
+						}
+					}
+					if (found)
+						break;
+				}
+				if (found)
+					break;
+			}
+		}
+	} else {
+		/* Fallback when local schedule is empty
+		 * intersect peer's availability with allowed channels
+		 */
+		struct nan_channels chans;
+		bool chans_loaded = false;
+
+		os_memset(&chans, 0, sizeof(chans));
+		if (nan->cfg->get_chans &&
+		    nan->cfg->get_chans(nan->cfg->cb_ctx, 1, &chans) == 0) {
+			chans_loaded = true;
+		}
+
+		if (chans_loaded) {
+			wpa_printf(MSG_DEBUG, "NAN: CRS fallback: allowed channels count=%u", chans.n_chans);
+			for (i = 0; i < chans.n_chans; i++) {
+				wpa_printf(MSG_DEBUG, "NAN: allowed[%d]: op_class=%u channel=%u",
+					   i, chans.chans[i].op_class, chans.chans[i].channel);
+			}
+
+			/* First pass: prefer 5 GHz (Op Class 128) */
+			dl_list_for_each(peer_entry, peer_avail, struct nan_avail_entry, list) {
+				wpa_printf(MSG_DEBUG, "NAN:   peer_entry: band_chan_type=%u, n_band_chan=%u",
+					   peer_entry->band_chan_type, peer_entry->n_band_chan);
+				if (peer_entry->band_chan_type != NAN_TYPE_CHANNEL)
+					continue;
+
+				for (k = 0; k < peer_entry->n_band_chan; k++) {
+					struct nan_chan_entry *peer_chan = &peer_entry->band_chan[k].u.chan;
+					const struct oper_class_map *op;
+					u16 chan_bitmap;
+					int bit_idx;
+
+					wpa_printf(MSG_DEBUG, "NAN: peer_chan[%d]: op_class=%u chan_bitmap=0x%x",
+						   k, peer_chan->op_class, le_to_host16(peer_chan->chan_bitmap));
+					if (peer_chan->op_class != 128)
+						continue;
+
+					op = get_oper_class(NULL, peer_chan->op_class);
+					if (!op)
+						continue;
+					chan_bitmap = le_to_host16(peer_chan->chan_bitmap);
+					for (bit_idx = 0; bit_idx < 16; bit_idx++) {
+						if (!(chan_bitmap & (1 << bit_idx)))
+							continue;
+						u8 chan_id = op_class_idx_to_chan(op, bit_idx);
+						if (!chan_id)
+							continue;
+						int freq = ieee80211_chan_to_freq(NULL, peer_chan->op_class, chan_id);
+						if (freq < 0)
+							continue;
+
+						wpa_printf(MSG_DEBUG, "NAN: Check freq %d", freq);
+						if (is_freq_in_channels(&chans, freq)) {
+							wpa_printf(MSG_DEBUG, "NAN: Matched allowed freq %d", freq);
+							intersected_tbm = peer_entry->tbm;
+							os_memset(&dummy_local_chan, 0, sizeof(dummy_local_chan));
+							dummy_local_chan.chan.freq = freq;
+							dummy_local_chan.chan.center_freq1 = freq;
+							dummy_local_chan.chan.bandwidth = 20; // Default
+							chosen_local_chan = &dummy_local_chan;
+							chosen_peer_entry = peer_entry;
+							found = true;
+							break;
+						}
+					}
+					if (found)
+						break;
+				}
+				if (found)
+					break;
+			}
+
+			/* Second pass: fallback to 2.4 GHz (Op Class 81) */
+			if (!found) {
+				dl_list_for_each(peer_entry, peer_avail, struct nan_avail_entry, list) {
+					wpa_printf(MSG_DEBUG,
+						"NAN: 2nd pass: peer_entry: band_chan_type=%u, n_band_chan=%u",
+						peer_entry->band_chan_type, peer_entry->n_band_chan);
+					if (peer_entry->band_chan_type != NAN_TYPE_CHANNEL)
+						continue;
+
+					for (k = 0; k < peer_entry->n_band_chan; k++) {
+						struct nan_chan_entry *peer_chan = &peer_entry->band_chan[k].u.chan;
+						const struct oper_class_map *op;
+						u16 chan_bitmap;
+						int bit_idx;
+
+						wpa_printf(MSG_DEBUG,
+							"NAN: 2nd pass: peer_chan[%d]: op_class=%u chan_bitmap=0x%x",
+							k, peer_chan->op_class, le_to_host16(peer_chan->chan_bitmap));
+						if (peer_chan->op_class != 81)
+							continue;
+
+						op = get_oper_class(NULL, peer_chan->op_class);
+						if (!op)
+							continue;
+						chan_bitmap = le_to_host16(peer_chan->chan_bitmap);
+						for (bit_idx = 0; bit_idx < 16; bit_idx++) {
+							if (!(chan_bitmap & (1 << bit_idx)))
+								continue;
+							u8 chan_id = op_class_idx_to_chan(op, bit_idx);
+							if (!chan_id)
+								continue;
+							int freq = ieee80211_chan_to_freq(NULL, peer_chan->op_class, chan_id);
+							if (freq < 0)
+								continue;
+
+							wpa_printf(MSG_DEBUG, "NAN: Check freq %d", freq);
+							if (is_freq_in_channels(&chans, freq)) {
+								wpa_printf(MSG_DEBUG, "NAN: Matched allowed freq %d", freq);
+								intersected_tbm = peer_entry->tbm;
+								os_memset(&dummy_local_chan, 0, sizeof(dummy_local_chan));
+								dummy_local_chan.chan.freq = freq;
+								dummy_local_chan.chan.center_freq1 = freq;
+								dummy_local_chan.chan.bandwidth = 20; // Default
+								chosen_local_chan = &dummy_local_chan;
+								chosen_peer_entry = peer_entry;
+								found = true;
+								break;
+							}
+						}
+						if (found)
+							break;
+					}
+					if (found)
+						break;
+				}
+			}
+			os_free(chans.chans);
+		} else {
+			wpa_printf(MSG_DEBUG, "NAN: CRS fallback: failed to load allowed channels");
+		}
 	}
 
 	if (!found) {
@@ -193,10 +358,16 @@ int nan_ranging_negotiate_committed_range_schedule(struct nan_data *nan,
 	crs = &peer->ranging_setup.committed_sched;
 	os_memset(crs, 0, sizeof(*crs));
 	crs->sequence_id = local_sched->sequence_id;
-	crs->map_ids_bitmap = local_sched->map_ids_bitmap;
 	crs->n_chans = 1;
 	crs->chans[0].chan = chosen_local_chan->chan;
 	crs->chans[0].committed = intersected_tbm;
+	if (local_sched->n_chans > 0) {
+		crs->chans[0].map_id = chosen_local_chan->map_id;
+		crs->map_ids_bitmap = BIT(chosen_local_chan->map_id);
+	} else {
+		crs->chans[0].map_id = chosen_peer_entry->map_id;
+		crs->map_ids_bitmap = BIT(chosen_peer_entry->map_id);
+	}
 	peer->ranging_setup.has_committed_sched = true;
 
 	/* Update params */
@@ -222,6 +393,7 @@ int nan_action_rx_ranging(struct nan_data *nan, struct nan_peer *peer,
 	struct nan_attrs *attrs = &msg->attrs;
 	struct nan_ranging_params negotiated_params;
 	struct nan_peer_info peer_info;
+	const struct dl_list *peer_avail = NULL;
 	u8 status = 0; /* 0: Accept */
 	u8 reason = 0;
 
@@ -309,7 +481,19 @@ int nan_action_rx_ranging(struct nan_data *nan, struct nan_peer *peer,
 		peer->ranging_setup.has_committed_sched = false;
 
 		if (status == 0) {
-			if (nan_avail_info(nan, peer, attrs, &peer_info) == 0) {
+			if (nan_avail_info(nan, peer, attrs, &peer_info, 0) == 0) {
+				wpa_printf(MSG_DEBUG, "NAN: Debug CRS: peer_info empty=%d, peer->info empty=%d",
+					dl_list_empty(&peer_info.avail_entries),
+					dl_list_empty(&peer->info.avail_entries));
+				if (!dl_list_empty(&peer_info.avail_entries)) {
+					peer_avail = &peer_info.avail_entries;
+				} else {
+					peer_avail = &peer->info.avail_entries;
+				}
+				wpa_printf(MSG_DEBUG,
+					"NAN: Debug CRS: using peer_avail=%p (info=%p, peer->info=%p), empty=%d",
+					peer_avail, &peer_info.avail_entries, &peer->info.avail_entries,
+					dl_list_empty(peer_avail));
 				if (nan_ranging_negotiate_committed_range_schedule(nan,
 						peer, &peer_info.avail_entries, &negotiated_params) != 0) {
 					wpa_printf(MSG_DEBUG, "NAN: CRS negotiation failed, rejecting ranging");
@@ -414,7 +598,7 @@ int nan_action_rx_ranging(struct nan_data *nan, struct nan_peer *peer,
 
 			negotiated_params.freq = 0;
 
-			if (nan_avail_info(nan, peer, attrs, &peer_info) == 0) {
+			if (nan_avail_info(nan, peer, attrs, &peer_info, 0) == 0) {
 				struct nan_avail_entry *entry;
 				const struct oper_class_map *op;
 				struct nan_chan_entry *peer_chan;
@@ -508,6 +692,7 @@ int nan_range_request(struct nan_data *nan, const u8 *peer_addr,
 {
 	struct nan_peer *peer;
 	struct nan_schedule *sched = &nan->sched;
+	struct nan_sched_chan dummy_chan;
 	int i;
 	bool freq_found = false;
 
@@ -529,8 +714,21 @@ int nan_range_request(struct nan_data *nan, const u8 *peer_addr,
 			freq_found = true;
 		} else {
 			wpa_printf(MSG_DEBUG,
-				   "NAN: Local schedule is empty, cannot choose default freq");
-			return -1;
+				   "NAN: Local schedule is empty, fall back to default 2437 MHz");
+			os_memset(&dummy_chan, 0, sizeof(dummy_chan));
+			dummy_chan.freq = 2437;
+			dummy_chan.center_freq1 = 2437;
+			dummy_chan.bandwidth = 20;
+			params->freq = 2437;
+			params->bw = 20;
+			if (nan_get_chan_info(nan, &dummy_chan,
+					      &params->op_class,
+					      &params->channel) != 0) {
+				wpa_printf(MSG_DEBUG,
+					   "NAN: Failed to get channel info for fallback freq 2437");
+				return -1;
+			}
+			freq_found = true;
 		}
 	} else {
 		/* Check if the requested frequency is in our local schedule */
@@ -576,6 +774,27 @@ int nan_range_request(struct nan_data *nan, const u8 *peer_addr,
 				}
 				break;
 			}
+		}
+		if (!freq_found && sched->n_chans == 0) {
+			struct nan_sched_chan dummy_chan;
+			wpa_printf(MSG_DEBUG,
+				"NAN: Requested freq %d not in local schedule (empty), allowing fallback",
+				params->freq);
+			os_memset(&dummy_chan, 0, sizeof(dummy_chan));
+			dummy_chan.freq = params->freq;
+			dummy_chan.center_freq1 = params->freq;
+			if (params->bw == 0)
+				params->bw = 20;
+			dummy_chan.bandwidth = params->bw;
+			if (params->channel == 0 || params->op_class == 0) {
+				if (nan_get_chan_info(nan, &dummy_chan,
+						&params->op_class, &params->channel) != 0) {
+					wpa_printf(MSG_DEBUG,
+						"NAN: Failed to get channel info for freq %d", params->freq);
+					return -1;
+				}
+			}
+			freq_found = true;
 		}
 	}
 

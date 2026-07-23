@@ -885,8 +885,11 @@ static int nan_parse_avail_entry(struct nan_data *nan,
 			if (!pot_avail)
 				goto out;
 
-			dl_list_add(&peer_info->avail_entries,
-				    &pot_avail->list);
+			dl_list_add_tail(&peer_info->avail_entries,
+					 &entry->list);
+			dl_list_add_tail(&peer_info->avail_entries,
+					 &pot_avail->list);
+			return 0;
 		} else {
 			/*
 			 * Committed/conditional with single channel entry.
@@ -896,7 +899,7 @@ static int nan_parse_avail_entry(struct nan_data *nan,
 		}
 	}
 
-	dl_list_add(&peer_info->avail_entries, &entry->list);
+	dl_list_add_tail(&peer_info->avail_entries, &entry->list);
 	return 0;
 
 out:
@@ -1131,7 +1134,8 @@ static void nan_merge_peer_info(struct nan_data *nan, struct nan_peer *peer,
 
 
 int nan_avail_info(struct nan_data *nan, struct nan_peer *peer,
-			  struct nan_attrs *attrs, struct nan_peer_info *info)
+			  struct nan_attrs *attrs, struct nan_peer_info *info,
+			  int ignore_duplicate)
 {
 	const struct nan_avail *avail_attr;
 	const struct nan_attrs_entry *attr;
@@ -1148,7 +1152,8 @@ int nan_avail_info(struct nan_data *nan, struct nan_peer *peer,
 	 * wrapped around and accept the new schedule. Otherwise, ignore it as
 	 * an old schedule.
 	 */
-	if (!dl_list_empty(&peer->info.avail_entries) &&
+	if (ignore_duplicate &&
+	    !dl_list_empty(&peer->info.avail_entries) &&
 	    peer->info.seq_id >= avail_attr->seq_id &&
 	    peer->info.seq_id - avail_attr->seq_id < 128) {
 		wpa_printf(MSG_DEBUG,
@@ -1417,7 +1422,7 @@ int nan_parse_device_attrs(struct nan_data *nan, struct nan_peer *peer,
 		return -1;
 	}
 
-	if (nan_avail_info(nan, peer, &attrs, &info)) {
+	if (nan_avail_info(nan, peer, &attrs, &info, 1)) {
 		ret = -1;
 		goto out;
 	}

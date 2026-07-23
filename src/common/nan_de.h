@@ -52,6 +52,8 @@ struct nan_discovery_result {
 	u8 ranging_op_class;
 	u8 ranging_bw;
 	bool peer_ranging_req;
+	const u8 *raw_buf;
+	size_t raw_buf_len;
 };
 
 struct nan_callbacks {
