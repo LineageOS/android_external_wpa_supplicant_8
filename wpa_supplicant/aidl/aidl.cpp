@@ -1293,7 +1293,8 @@ void wpas_aidl_notify_nan_match_expired(struct wpa_supplicant *wpa_s, int subscr
 
 void wpas_aidl_notify_nan_bootstrap_request(
 		struct wpa_supplicant* wpa_s, const u8* peer_nmi_addr,
-		u8 bootstrap_method, u8 discovery_session_id, int peer_id, int bootstrapping_id)
+		u16 bootstrap_method, u8 discovery_session_id, int peer_id, int bootstrapping_id,
+		const u8* ssi, size_t ssi_len)
 {
 	if (!wpa_s || !peer_nmi_addr)
 		return;
@@ -1304,7 +1305,8 @@ void wpas_aidl_notify_nan_bootstrap_request(
 
 	wpa_printf(MSG_DEBUG, "Notifying NAN bootstrap request");
 	aidl_manager->notifyNanBootstrappingRequestEvent(wpa_s,
-		discovery_session_id, peer_id, peer_nmi_addr, bootstrapping_id, bootstrap_method);
+		discovery_session_id, peer_id, peer_nmi_addr, bootstrapping_id, bootstrap_method,
+		ssi, ssi_len);
 }
 
 void wpas_aidl_notify_nan_bootstrap_confirmed(

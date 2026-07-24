@@ -4316,7 +4316,8 @@ static int translateBootstrappingMethod(int method) {
 
 void AidlManager::notifyNanBootstrappingRequestEvent(struct wpa_supplicant *wpa_s,
 	int discovery_id, int peer_id, const u8* peer_nmi_addr,
-	int bootstrapping_id, int bootstrapping_method)
+	int bootstrapping_id, int bootstrapping_method,
+	const u8* ssi, size_t ssi_len)
 {
 	if (!wpa_s || !peer_nmi_addr) {
 		return;
@@ -4337,6 +4338,9 @@ void AidlManager::notifyNanBootstrappingRequestEvent(struct wpa_supplicant *wpa_
 		}
 		request_ind.requestBootstrappingMethod =
 			static_cast<NanBootstrappingMethod>(request_method);
+		if (ssi != NULL && ssi_len > 0) {
+			request_ind.serviceSpecificInfo = byteArrToVec(ssi, ssi_len);
+		}
 
 		callWithEachNanIfaceCallback(
 			misc_utils::charBufToString(wpa_s->ifname),
@@ -5017,7 +5021,8 @@ void AidlManager::notifyNanTransmitFollowup(
 	struct wpa_supplicant* wpa_s, int cmd_id, u8 status_code) {}
 void AidlManager::notifyNanBootstrappingRequestEvent(struct wpa_supplicant *wpa_s,
 	int discovery_id, int peer_id, const u8* peer_nmi_addr,
-	int bootstrapping_id, int bootstrapping_method) {}
+	int bootstrapping_id, int bootstrapping_method,
+	const u8* ssi, size_t ssi_len) {}
 void AidlManager::notifyNanBootstrappingConfirmEvent(struct wpa_supplicant *wpa_s,
 	int handle, int bootstrapping_id, const u8* peer_nmi_addr, bool success, u8 reason,
 	const u8 *cookie, size_t cookie_size, int bootstrapping_method) {}
@@ -5106,7 +5111,8 @@ void AidlManager::notifyNanTransmitFollowup(
 	struct wpa_supplicant* wpa_s, int cmd_id, u8 status_code) {}
 void AidlManager::notifyNanBootstrappingRequestEvent(struct wpa_supplicant *wpa_s,
 	int discovery_id, int peer_id, const u8* peer_nmi_addr,
-	int bootstrapping_id, int bootstrapping_method) {}
+	int bootstrapping_id, int bootstrapping_method,
+	const u8* ssi, size_t ssi_len) {}
 void AidlManager::notifyNanBootstrappingConfirmEvent(struct wpa_supplicant *wpa_s,
 	int handle, int bootstrapping_id, const u8* peer_nmi_addr, bool success, u8 reason,
 	const u8 *cookie, size_t cookie_size, int bootstrapping_method) {}
