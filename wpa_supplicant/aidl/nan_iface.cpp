@@ -702,6 +702,8 @@ static std::string vectorToHexString(const std::vector<uint8_t>& input) {
 			wpa_s,
 			srv_name.c_str(),
 			NAN_SRV_PROTO_GENERIC, ssi_buf.get(), &params, false);
+		delete[] params.cipher_suites_list;
+		params.cipher_suites_list = nullptr;
 		if (publish_id < 0) {
 			aidl_manager->notifyNanStartPublishResponse(
 				ifname, cmdId, nan_status, -1);
