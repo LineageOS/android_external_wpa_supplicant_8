@@ -205,7 +205,8 @@ enum wpas_continuous_ranging_status_code {
 		int peer_publish_id);
 	void wpas_aidl_notify_nan_bootstrap_request(
 		struct wpa_supplicant* wpa_s, const u8* peer_nmi_addr,
-		u8 bootstrap_method, u8 discovery_session_id, int peer_id, int bootstrapping_id);
+		u16 bootstrap_method, u8 discovery_session_id, int peer_id, int bootstrapping_id,
+		const u8* ssi, size_t ssi_len);
 	void wpas_aidl_notify_nan_bootstrap_confirmed(
 		struct wpa_supplicant* wpa_s, u8 handle, u8 bootstrapping_instance_id,
 		const u8* peer_nmi_addr, u8 bootstrap_method,
@@ -479,7 +480,8 @@ static void wpas_aidl_notify_nan_match_expired(
     struct wpa_supplicant* wpa_s, int subscribe_id, int peer_publish_id) {}
 static void wpas_aidl_notify_nan_bootstrap_request(
 		struct wpa_supplicant* wpa_s, const u8* peer_nmi_addr,
-		u8 bootstrap_method, u8 discovery_session_id, int peer_id, int bootstrapping_id) {}
+		u16 bootstrap_method, u8 discovery_session_id, int peer_id, int bootstrapping_id,
+		const u8* ssi, size_t ssi_len) {}
 static void wpas_aidl_notify_nan_bootstrap_confirmed(
 		struct wpa_supplicant* wpa_s, u8 handle, u8 bootstrapping_instance_id,
 		const u8* peer_nmi_addr, u8 bootstrap_method,

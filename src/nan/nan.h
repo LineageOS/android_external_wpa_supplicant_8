@@ -638,9 +638,12 @@ struct nan_config {
 	 *     Wi-Fi Aware spec v4.0, Table 128 (NPBA format).
 	 * @handle: Service handle
 	 * @requestor_instance_id: Requestor instance ID
+	 * @ssi: Service specific info received in the bootstrap request
+	 * @ssi_len: Length of ssi in octets
 	 */
 	void (*bootstrap_request)(void *ctx, const u8 *peer_nmi, u16 pbm,
-				  int handle, u8 requestor_instance_id);
+				  int handle, u8 requestor_instance_id,
+				  const u8 *ssi, size_t ssi_len);
 
 	/**
 	 * bootstrap_completed - Notify about completed bootstrap
@@ -667,7 +670,8 @@ struct nan_config {
 	 */
 	int (*transmit_followup)(void *ctx, const u8 *peer_nmi,
 				 const struct wpabuf *attrs, int handle,
-				 u8 req_instance_id);
+				 u8 req_instance_id,
+				 const struct wpabuf *ssi);
 
 	/**
 	 * get_supported_bootstrap_methods - Get supported bootstrap methods
@@ -812,10 +816,11 @@ void nan_flush(struct nan_data *nan);
 int nan_add_peer(struct nan_data *nan, const u8 *addr,
 		 const u8 *device_attrs, size_t device_attrs_len);
 bool nan_process_followup(struct nan_data *nan, const u8 *addr, const u8 *buf,
-			  size_t len, u8 req_instance_id, int handle);
+			  size_t len, u8 req_instance_id, int handle,
+			  const u8 *ssi, size_t ssi_len);
 int nan_bootstrap_request(struct nan_data *nan, int handle,
 			  const u8 *peer_addr, u8 req_instance_id, u16 pbm,
-			  bool auth);
+			  bool auth, const struct wpabuf *ssi);
 int nan_bootstrap_peer_reset(struct nan_data *nan, const u8 *peer_nmi);
 int nan_bootstrap_get_supported_methods(struct nan_data *nan,
 					const u8 *peer_nmi,

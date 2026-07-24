@@ -1741,6 +1741,56 @@ int nan_clear_peer_schedule(struct nan_data *nan, struct nan_peer *peer)
 }
 
 
+static void nan_get_sdea_ssi(const struct nan_attrs *attrs,
+			     const u8 **ssi, size_t *ssi_len)
+{
+	struct nan_attrs_entry *entry;
+
+	if (!attrs || !ssi || !ssi_len || (*ssi && *ssi_len > 0))
+		return;
+
+	dl_list_for_each(entry, &attrs->serv_desc_ext, struct nan_attrs_entry, list) {
+		const u8 *sdea = entry->ptr;
+		const u8 *end = entry->ptr + entry->len;
+		u16 sdea_control;
+		u16 srv_info_len;
+
+		if (entry->len < 3)
+			continue;
+
+		sdea++; /* instance_id */
+		sdea_control = WPA_GET_LE16(sdea);
+		sdea += 2;
+
+		if (sdea_control & NAN_SDEA_CTRL_RANGE_LIMIT) {
+			if (end - sdea < 4)
+				continue;
+			sdea += 4;
+		}
+
+		if (sdea_control & NAN_SDEA_CTRL_SRV_UPD_INDIC) {
+			if (end - sdea < 1)
+				continue;
+			sdea++;
+		}
+
+		if (end - sdea >= 2) {
+			srv_info_len = WPA_GET_LE16(sdea);
+			sdea += 2;
+
+			if (srv_info_len > end - sdea)
+				continue;
+
+			if (srv_info_len >= 4 && WPA_GET_BE24(sdea) == OUI_WFA) {
+				*ssi = sdea + 4;
+				*ssi_len = srv_info_len - 4;
+				return;
+			}
+		}
+	}
+}
+
+
 /**
  * nan_process_followup - Process a received NAN Follow-up Action frame
  * @nan: NAN module context from nan_init()
@@ -1749,10 +1799,13 @@ int nan_clear_peer_schedule(struct nan_data *nan, struct nan_peer *peer)
  * @len: Length of the received frame in octets
  * @req_instance_id: Instance ID of the request that triggered this followup
  * @handle: Service handle of the service associated with this followup
+ * @ssi: Service specific info
+ * @ssi_len: Length of ssi
  * Returns: true if the frame was processed successfully, false on failure
  */
 bool nan_process_followup(struct nan_data *nan, const u8 *addr, const u8 *buf,
-			  size_t len, u8 req_instance_id, int handle)
+			  size_t len, u8 req_instance_id, int handle,
+			  const u8 *ssi, size_t ssi_len)
 {
 	struct nan_attrs attrs;
 	bool ret = false;
@@ -1763,10 +1816,12 @@ bool nan_process_followup(struct nan_data *nan, const u8 *addr, const u8 *buf,
 		return false;
 	}
 
+	nan_get_sdea_ssi(&attrs, &ssi, &ssi_len);
+
 	if (attrs.npba && attrs.npba_len)
 		ret = nan_bootstrap_handle_rx(nan, addr, attrs.npba,
 					      attrs.npba_len, buf, len, handle,
-					      req_instance_id);
+					      req_instance_id, ssi, ssi_len);
 #ifdef CONFIG_PASN
 	else if (attrs.shared_key_desc)
 		ret = nan_pairing_followup_rx(nan, addr,

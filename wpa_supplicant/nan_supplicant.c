@@ -980,12 +980,14 @@ static bool wpas_nan_is_valid_publish_id_cb(void *ctx, u8 instance_id,
 
 static void wpas_nan_bootstrap_request_cb(void *ctx, const u8 *peer_nmi,
 					  u16 pbm, int handle,
-					  u8 requestor_instance_id)
+					  u8 requestor_instance_id,
+					  const u8 *ssi, size_t ssi_len)
 {
 	struct wpa_supplicant *wpa_s = ctx;
 
 	wpas_notify_nan_bootstrap_request(wpa_s, peer_nmi, pbm, handle,
-					  requestor_instance_id);
+					  requestor_instance_id,
+					  ssi, ssi_len);
 }
 
 
@@ -1016,14 +1018,15 @@ static void wpas_nan_schedule_changed_cb(void *ctx, const u8 *peer_nmi)
 
 static int wpas_nan_transmit_followup_cb(void *ctx, const u8 *peer_nmi,
 					 const struct wpabuf *attrs, int handle,
-					 u8 req_instance_id)
+					 u8 req_instance_id,
+					 const struct wpabuf *ssi)
 {
 	struct wpa_supplicant *wpa_s = ctx;
 
 	if (!wpa_s->nan_de)
 		return -1;
 
-	return nan_de_transmit(wpa_s->nan_de, handle, NULL, NULL,
+	return nan_de_transmit(wpa_s->nan_de, handle, ssi, NULL,
 			       peer_nmi, req_instance_id, attrs, NULL);
 }
 
@@ -3770,6 +3773,8 @@ int wpas_nan_bootstrap_request(struct wpa_supplicant *wpa_s, char *cmd)
 	u8 peer_nmi[ETH_ALEN];
 	u16 bootstrap_method = 0;
 	bool auth = false;
+	struct wpabuf *ssi = NULL;
+	int ret;
 
 	if (!wpas_nan_ndp_allowed(wpa_s))
 		return -1;
@@ -3801,31 +3806,53 @@ int wpas_nan_bootstrap_request(struct wpa_supplicant *wpa_s, char *cmd)
 			continue;
 		}
 
+		if (os_strncmp(token, "ssi=", 4) == 0) {
+			if (ssi) {
+				wpa_printf(MSG_INFO, "CTRL: Duplicate ssi parameter");
+				wpabuf_free(ssi);
+				return -1;
+			}
+			ssi = wpabuf_parse_bin(token + 4);
+			if (!ssi) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid NAN_BOOTSTRAP ssi format");
+				return -1;
+			}
+			continue;
+		}
+
 		wpa_printf(MSG_INFO,
 			   "CTRL: Invalid NAN_BOOTSTRAP parameter: %s",
 			   token);
+		wpabuf_free(ssi);
 		return -1;
 	}
 
 	if (!bootstrap_method) {
 		wpa_printf(MSG_INFO, "CTRL: Missing NAN_BOOTSTRAP method");
+		wpabuf_free(ssi);
 		return -1;
 	}
 
 	if (handle <= 0) {
 		wpa_printf(MSG_INFO,
 			   "CTRL: Invalid or missing NAN_BOOTSTRAP handle");
+		wpabuf_free(ssi);
 		return -1;
 	}
 
 	if (is_zero_ether_addr(peer_nmi)) {
 		wpa_printf(MSG_INFO,
 			   "CTRL: Invalid or missing NAN_BOOTSTRAP address");
+		wpabuf_free(ssi);
 		return -1;
 	}
 
-	return nan_bootstrap_request(wpa_s->nan, handle, peer_nmi,
-				     req_instance_id, bootstrap_method, auth);
+	ret = nan_bootstrap_request(wpa_s->nan, handle, peer_nmi,
+				     req_instance_id, bootstrap_method, auth,
+				     ssi);
+	wpabuf_free(ssi);
+	return ret;
 }
 
 
@@ -4573,7 +4600,7 @@ static void wpas_nan_de_receive(void *ctx, int id, int peer_instance_id,
 
 #ifdef CONFIG_NAN
 	if (nan_process_followup(wpa_s->nan, peer_addr, buf, len,
-				 peer_instance_id, id))
+				 peer_instance_id, id, ssi, ssi_len))
 		return;
 #endif /* CONFIG_NAN */
 

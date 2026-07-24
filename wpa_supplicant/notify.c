@@ -1735,14 +1735,16 @@ void wpas_notify_nan_transmit_req_status(struct wpa_supplicant *wpa_s,
 void wpas_notify_nan_bootstrap_request(struct wpa_supplicant *wpa_s,
 				       const u8 *peer_nmi, u16 pbm,
 				       int handle,
-				       u8 requestor_instance_id)
+				       u8 requestor_instance_id,
+				       const u8 *ssi, size_t ssi_len)
 {
 	wpa_msg_global(wpa_s, MSG_INFO, NAN_BOOTSTRAP_REQUEST
 		       "peer_nmi=" MACSTR " pbm=0x%04x handle=%d requestor_instance_id=%u",
 		       MAC2STR(peer_nmi), pbm, handle, requestor_instance_id);
 	wpas_aidl_notify_nan_bootstrap_request(wpa_s, peer_nmi, pbm,
 		handle/*discovery session id*/, requestor_instance_id,
-		requestor_instance_id/*bootstrapping id*/);
+		requestor_instance_id/*bootstrapping id*/,
+		ssi, ssi_len);
 }
 
 

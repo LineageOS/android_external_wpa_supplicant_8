@@ -468,8 +468,8 @@ bool NanIface::isValid()
 			return;
 		}
 		nan_status.status = NanStatusCode::SUCCESS;
-		aidl_manager->notifyNanEnableResponse(ifname, cmdId, nan_status);
 		aidl_manager->notifyNanClusterEvent(wpa_s, kNanDiscoveryMacAddressChanged, wpa_s->own_addr);
+		aidl_manager->notifyNanEnableResponse(ifname, cmdId, nan_status);
 	});
 
 	return ndk::ScopedAStatus::ok();
@@ -911,16 +911,38 @@ static std::string vectorToHexString(const std::vector<uint8_t>& input) {
 			aidl_manager->notifyNanInitiateBootstrappingResponse(ifname, cmdId, nan_status, 0);
 			return;
 		}
-		char cmd[kNanIfaceConfBufSize];
-		int cnt = snprintf(cmd, kNanIfaceConfBufSize,
+		char cmd[kNanIfaceConfBufSize + 2 * kNanMaxExtendedServiceSpecificInfoLen];
+		int cnt = snprintf(cmd, sizeof(cmd),
 			MACSTR " handle=%d req_instance_id=%d method=%d",
 			MAC2STR(msg.peerDiscMacAddr), msg.discoverySessionId,
 			msg.peerId, msg.requestBootstrappingMethod);
-		if (cnt < 0 || cnt >= sizeof(cmd)) {
+		if (cnt < 0 || cnt >= (int)sizeof(cmd)) {
 			nan_status.status = NanStatusCode::INVALID_ARGS;
 			aidl_manager->notifyNanInitiateBootstrappingResponse(
 				ifname, cmdId, nan_status, 0);
 			return;
+		}
+		if (msg.serviceSpecificInfo.has_value() &&
+		    !msg.serviceSpecificInfo.value().empty()) {
+			if (msg.serviceSpecificInfo.value().size() >
+			    kNanMaxExtendedServiceSpecificInfoLen) {
+				nan_status.status = NanStatusCode::INVALID_ARGS;
+				aidl_manager->notifyNanInitiateBootstrappingResponse(
+					ifname, cmdId, nan_status, 0);
+				return;
+			}
+			std::vector<char> ssi_hex(2 * msg.serviceSpecificInfo.value().size() + 1);
+			wpa_snprintf_hex(ssi_hex.data(), ssi_hex.size(),
+					 msg.serviceSpecificInfo.value().data(),
+					 msg.serviceSpecificInfo.value().size());
+			int res = snprintf(cmd + cnt, sizeof(cmd) - cnt, " ssi=%s", ssi_hex.data());
+			if (res < 0 || res >= (int)sizeof(cmd) - cnt) {
+				nan_status.status = NanStatusCode::INVALID_ARGS;
+				aidl_manager->notifyNanInitiateBootstrappingResponse(
+					ifname, cmdId, nan_status, 0);
+				return;
+			}
+			cnt += res;
 		}
 		if (wpas_nan_bootstrap_request(wpa_s, cmd) >= 0) {
 			nan_status.status = NanStatusCode::SUCCESS;
