@@ -16754,8 +16754,9 @@ static int nl80211_start_peer_measurement(void *priv, const u8 *peer_addr,
 #endif /* CONFIG_PR */
 
 	wpa_printf(MSG_DEBUG, "nl80211: Start peer measurement for " MACSTR
-		   " freq=%d ch=%u bw=%d",
-		   MAC2STR(peer_addr), freq, channel, bw);
+		   " freq=%d ch=%u bw=%d on iface=%s (wdev_id=0x%llx)",
+		   MAC2STR(peer_addr), freq, channel, bw, bss->ifname,
+		   (long long unsigned int) bss->wdev_id);
 
 	/* Use center frequencies from params (calculated in
 	 * wpas_pr_trigger_ranging()) */

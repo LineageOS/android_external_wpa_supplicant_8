@@ -3185,7 +3185,16 @@ void AidlManager::callWithEachWifiRttControllerEventCallback(
 	const std::function<ndk::ScopedAStatus(std::shared_ptr<ISupplicantWifiRttControllerEventCallback>)>
 	&method)
 {
-	callWithEachWifiRttControllerCallback(ifname, method, wifi_rtt_controller_callbacks_map_);
+	auto it = wifi_rtt_controller_callbacks_map_.find(ifname);
+	if (it != wifi_rtt_controller_callbacks_map_.end()) {
+		callWithEachWifiRttControllerCallback(ifname, method, wifi_rtt_controller_callbacks_map_);
+		return;
+	}
+	// Fallback to any registered RTT controller callback if ifname not found
+	// (e.g. for Aware RTT where driver events arrive on nan0 while callback is registered on wlan0)
+	for (const auto &pair : wifi_rtt_controller_callbacks_map_) {
+		callWithEachWifiRttControllerCallback(pair.first, method, wifi_rtt_controller_callbacks_map_);
+	}
 }
 
 #ifdef MAINLINE_SUPPLICANT
@@ -4165,8 +4174,9 @@ void AidlManager::notifyRttContinuousRangingResultEvent(struct wpa_supplicant *w
 #endif
 
 	std::vector<RttResult> results = {outputResult};
+	const char *ifname = (wpa_s->nan_mgmt && wpa_s->parent) ? wpa_s->parent->ifname : wpa_s->ifname;
 	callWithEachWifiRttControllerEventCallback(
-		misc_utils::charBufToString(wpa_s->ifname),
+		misc_utils::charBufToString(ifname),
 		std::bind(
 		&ISupplicantWifiRttControllerEventCallback::
 			onResults,
@@ -4187,8 +4197,9 @@ void AidlManager::notifyRttContinuousRangingStatusChangedEvent(struct wpa_suppli
 		return;
 	}
 
+	const char *ifname = (wpa_s->nan_mgmt && wpa_s->parent) ? wpa_s->parent->ifname : wpa_s->ifname;
 	callWithEachWifiRttControllerEventCallback(
-		misc_utils::charBufToString(wpa_s->ifname),
+		misc_utils::charBufToString(ifname),
 		std::bind(
 		&ISupplicantWifiRttControllerEventCallback::
 			onContinuousRangingStatusChanged,
@@ -4228,8 +4239,9 @@ void AidlManager::notifyRttContinuousRangingTerminatedEvent(struct wpa_supplican
 	}
 	SupplicantWifiRttController::setCurrentCmdId(-1);
 
+	const char *ifname = (wpa_s->nan_mgmt && wpa_s->parent) ? wpa_s->parent->ifname : wpa_s->ifname;
 	callWithEachWifiRttControllerEventCallback(
-		misc_utils::charBufToString(wpa_s->ifname),
+		misc_utils::charBufToString(ifname),
 		std::bind(
 		&ISupplicantWifiRttControllerEventCallback::
 			onContinuousRangingTerminated,

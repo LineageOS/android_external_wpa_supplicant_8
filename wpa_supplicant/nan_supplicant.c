@@ -4705,9 +4705,38 @@ wpas_nan_de_discovery_result(void *ctx, struct nan_discovery_result *res,
 	bool npk_caching = false;
 	bool pairing_verification = false;
 
+	wpa_printf(MSG_INFO, "NAN: wpas_nan_de_discovery_result: perform_ranging=%d,"
+		" ingress_distance_cm=%d, egress_distance_cm=%d, ranging_indication_type=0x%x",
+		res->perform_ranging, res->ingress_distance_cm, res->egress_distance_cm,
+		res->ranging_indication_type);
+
+#ifdef CONFIG_NAN
+	if (wpa_s->nan && !nan_get_peer(wpa_s->nan, res->peer_addr)) {
+		wpa_printf(MSG_DEBUG, "NAN: Peer " MACSTR " not in list, adding it on discovery",
+			MAC2STR(res->peer_addr));
+		if (res->raw_buf) {
+			nan_add_peer(wpa_s->nan, res->peer_addr, res->raw_buf, res->raw_buf_len);
+		} else {
+			wpa_printf(MSG_DEBUG, "NAN: No raw buffer to add peer");
+		}
+	}
+#endif /* CONFIG_NAN */
+
 	if (res->perform_ranging) {
 		struct nan_ranging_params params;
 		struct nan_pending_discovery *existing_peer_pending;
+
+		/* Do not trigger competing discovery ranging if Aware RTT is actively ranging this peer */
+		if (wpa_s->rtt_ranging_params &&
+		    os_memcmp(wpa_s->rtt_ranging_params->peer_addr, res->peer_addr, ETH_ALEN) == 0) {
+			wpa_printf(MSG_DEBUG,
+				   "NAN: Aware RTT session active for peer " MACSTR ", skipping discovery ranging",
+				   MAC2STR(res->peer_addr));
+			if (res->ranging_indication_type != 0) {
+				return;
+			}
+			goto notify_discovery;
+		}
 
 		if (wpas_nan_find_pending_discovery_session(wpa_s, res->peer_addr,
 							    res->subscribe_id)) {
@@ -4728,17 +4757,6 @@ wpas_nan_de_discovery_result(void *ctx, struct nan_discovery_result *res,
 			}
 			return;
 		}
-#ifdef CONFIG_NAN
-		if (wpa_s->nan && !nan_get_peer(wpa_s->nan, res->peer_addr)) {
-			wpa_printf(MSG_DEBUG, "NAN: Peer " MACSTR " not in list, adding it before ranging",
-				MAC2STR(res->peer_addr));
-			if (res->raw_buf) {
-				nan_add_peer(wpa_s->nan, res->peer_addr, res->raw_buf, res->raw_buf_len);
-			} else {
-				wpa_printf(MSG_DEBUG, "NAN: No raw buffer to add peer");
-			}
-		}
-#endif /* CONFIG_NAN */
 		os_memset(&params, 0, sizeof(params));
 		params.ingress_distance_cm = res->ingress_distance_cm;
 		params.egress_distance_cm = res->egress_distance_cm;
@@ -4802,6 +4820,7 @@ wpas_nan_de_discovery_result(void *ctx, struct nan_discovery_result *res,
 		}
 	}
 
+notify_discovery:
 	if (wpa_s->nan != NULL) {
 		pairing_cfg = nan_peer_get_pairing_cfg(wpa_s->nan, res->peer_addr,
 						       &nonce, &tag);
@@ -5384,14 +5403,17 @@ int wpas_nan_subscribe(struct wpa_supplicant *wpa_s,
 	struct wpabuf *elems = NULL;
 	const u8 *addr;
 
+	wpa_printf(MSG_INFO, "NAN: wpas_nan_subscribe service_name=%s, proximity_ranging=%d,"
+			" ranging_interval_ms=%d, ranging_indication_type=0x%x, ingress_distance_cm=%d,"
+			" egress_distance_cm=%d", service_name ? service_name : "NULL",
+			params->proximity_ranging, params->ranging_interval_ms,
+			params->ranging_indication_type, params->ingress_distance_cm,
+			params->egress_distance_cm);
+
 	if (!wpa_s->nan_de)
 		return -1;
 
-	if (params->proximity_ranging && !params->active && !params->sync) {
-		wpa_printf(MSG_INFO,
-			   "PR passive subscriber service discovery not allowed for USD");
-		return -1;
-	}
+
 
 	addr = wpa_s->own_addr;
 

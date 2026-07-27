@@ -178,7 +178,7 @@ MainlineSupplicant::addNanInterfaceInternal(
 	iface_params.confname = kMainlineSupplicantConfigPath.c_str();
 
 	struct wpa_supplicant* nan_wpa_s =
-		wpa_supplicant_add_iface(wpa_global_, &iface_params, NULL);
+		wpa_supplicant_add_iface(wpa_global_, &iface_params, wpa_s);
 	if (!nan_wpa_s) {
 		wpa_drv_if_remove(wpa_s, WPA_IF_NAN, nan_iface_name.c_str());
 		wpa_printf(

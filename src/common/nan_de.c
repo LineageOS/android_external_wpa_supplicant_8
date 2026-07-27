@@ -2235,12 +2235,6 @@ int nan_de_publish(struct nan_de *de, const char *service_name,
 		return -1;
 	}
 
-	if (params->proximity_ranging && params->solicited && !elems) {
-		wpa_printf(MSG_INFO,
-			   "NAN: Unable to fetch proximity ranging params");
-		return -1;
-	}
-
 	if (params->sync && !de->cluster_id_set) {
 		wpa_printf(MSG_DEBUG,
 			   "NAN: Publish() - can't publish sync, cluster id is not set");
@@ -2562,12 +2556,6 @@ int nan_de_subscribe(struct nan_de *de, const char *service_name,
 
 	if (!service_name && !params->proximity_ranging) {
 		wpa_printf(MSG_DEBUG, "NAN: Subscribe() - no service_name");
-		return -1;
-	}
-
-	if (params->proximity_ranging && params->active && !elems) {
-		wpa_printf(MSG_INFO,
-			   "NAN: Unable to fetch proximity ranging params");
 		return -1;
 	}
 

@@ -191,6 +191,13 @@ inline struct nan_subscribe_params convertAidlNanSubscribeConfigToInternal(
 	params.ingress_distance_cm = in_msg.baseConfig.distanceIngressCm;
 	params.egress_distance_cm = in_msg.baseConfig.distanceEgressCm;
 
+	wpa_printf(MSG_INFO, "AIDL: convertAidlNanSubscribeConfigToInternal: rangingRequired=%d"
+		" rangingIntervalMs=%d configRangingIndications=0x%x distanceIngressCm=%d"
+		" distanceEgressCm=%d",
+		in_msg.baseConfig.rangingRequired, in_msg.baseConfig.rangingIntervalMs,
+		in_msg.baseConfig.configRangingIndications, in_msg.baseConfig.distanceIngressCm,
+		in_msg.baseConfig.distanceEgressCm);
+
 	return params;
 }
 

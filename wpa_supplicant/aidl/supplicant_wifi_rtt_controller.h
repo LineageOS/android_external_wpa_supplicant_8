@@ -88,6 +88,7 @@ private:
 	std::string proximity_ranging_name_;
 	std::array<uint8_t, 6> proximity_ranging_mac_address_{};
 	static int current_cmd_id_;
+	static std::string current_cmd_ifname_;
 };
 
 }  // namespace supplicant
