@@ -1542,6 +1542,9 @@ ndk::ScopedAStatus StaIface::setWpsDeviceNameInternal(const std::string &name)
 ndk::ScopedAStatus StaIface::setWpsDeviceTypeInternal(
 	const std::vector<uint8_t> &type)
 {
+	if (type.size() != 8) {
+		return createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID);
+	}
 	std::array<uint8_t, 8> type_arr;
 	std::copy_n(type.begin(), 8, type_arr.begin());
 	return iface_config_utils::setWpsDeviceType(retrieveIfacePtr(), type_arr);
