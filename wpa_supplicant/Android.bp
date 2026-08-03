@@ -101,7 +101,7 @@ cc_defaults {
     defaults: ["wpa_supplicant_cflags_defaults"],
     srcs: [":wpa_supplicant_srcs"],
     shared_libs: [
-        "android.hardware.wifi.supplicant-V6-ndk",
+        "android.hardware.wifi.supplicant-V5-ndk",
         "android.system.keystore2-V1-ndk",
         "libbase",
         "libbinder_ndk",
@@ -1585,7 +1585,7 @@ wpa_supplicant_cc_binary {
         "libssl",
     ] + [
         // wpa_supplicant only
-        "android.hardware.wifi.supplicant-V6-ndk",
+        "android.hardware.wifi.supplicant-V5-ndk",
         "android.system.keystore2-V1-ndk",
         "libbase",
         "libbinder_ndk",
@@ -1625,7 +1625,7 @@ wpa_supplicant_cc_binary {
         "libssl",
     ] + [
         // wpa_supplicant only
-        "android.hardware.wifi.supplicant-V6-ndk",
+        "android.hardware.wifi.supplicant-V5-ndk",
         "android.system.wifi.mainline_supplicant-ndk",
         "libbase",
         "libbinder_ndk",
@@ -1738,7 +1738,7 @@ cc_fuzz {
         "wpa_supplicant_usd_defaults",
     ],
     shared_libs: [
-        "android.hardware.wifi.supplicant-V6-ndk",
+        "android.hardware.wifi.supplicant-V5-ndk",
         "android.system.wifi.mainline_supplicant-ndk",
         "libbase",
         "libbinder_ndk",
@@ -1793,7 +1793,7 @@ cc_library_static {
         "aidl/supplicant_wifi_rtt_controller.cpp",
     ],
     shared_libs: [
-        "android.hardware.wifi.supplicant-V6-ndk",
+        "android.hardware.wifi.supplicant-V5-ndk",
         "android.system.keystore2-V1-ndk",
         "libbinder_ndk",
         "libbase",
@@ -1833,7 +1833,7 @@ cc_defaults {
         "aidl/supplicant_wifi_rtt_controller.cpp",
     ],
     shared_libs: [
-        "android.hardware.wifi.supplicant-V6-ndk",
+        "android.hardware.wifi.supplicant-V5-ndk",
         "android.system.wifi.mainline_supplicant-ndk",
         "keystore2_use_latest_aidl_ndk_shared",
         "libbase",
