@@ -349,27 +349,19 @@ static int validateRttConfig(const std::vector<RttConfig>& rttConfigs) {
 		return -1;
 	}
 
-	if (rttConfigs[0].peer != RttConfig::RttPeerType::STA &&
-	    rttConfigs[0].peer != RttConfig::RttPeerType::AWARE) {
-		wpa_printf(MSG_ERROR, "Only STA and AWARE peer types are supported currently");
+	if (rttConfigs[0].peer != RttConfig::RttPeerType::STA) {
+		wpa_printf(MSG_ERROR, "Only STA peer type is supported currently");
 		return -1;
 	}
 
-	if (rttConfigs[0].peer == RttConfig::RttPeerType::STA) {
-		if (!rttConfigs[0].pdConfig.has_value()) {
-			wpa_printf(MSG_ERROR, "ProximityRangingConfig is null for STA peer");
-			return -1;
-		}
+	if (!rttConfigs[0].pdConfig.has_value()) {
+		wpa_printf(MSG_ERROR, "ProximityRangingConfig is null");
+		return -1;
+	}
 
-		if (!rttConfigs[0].secureConfig.has_value()) {
-			wpa_printf(MSG_ERROR, "SecureConfig is null for STA peer");
-			return -1;
-		}
-	} else if (rttConfigs[0].peer == RttConfig::RttPeerType::AWARE) {
-		if (!rttConfigs[0].channel.has_value()) {
-			wpa_printf(MSG_ERROR, "WifiChannelInfo is null for AWARE peer");
-			return -1;
-		}
+	if (!rttConfigs[0].secureConfig.has_value()) {
+		wpa_printf(MSG_ERROR, "SecureConfig is null");
+		return -1;
 	}
 
 	return 0;
@@ -431,18 +423,8 @@ ndk::ScopedAStatus SupplicantWifiRttController::rangeRequestInternal(
 		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
 	}
 
-	const RttConfig& rttConfig = rttConfigs[0];
-
-	if (rttConfig.peer == RttConfig::RttPeerType::AWARE) {
-		// TODO(b/503629258): Assign Aware RTT ranging parameters and trigger ranging
-		// in core supplicant / driver.
-		wpa_printf(MSG_DEBUG, "Aware RTT rangeRequest received for cmdId=%d", cmdId);
-		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
-	}
-
-	current_cmd_id_ = cmdId;
-
 	struct pr_pasn_ranging_params params;
+	const RttConfig& rttConfig = rttConfigs[0];
 	const ProximityRangingConfig& pdConfig = rttConfig.pdConfig.value();
 	const RttSecureConfig& secureConfig = rttConfig.secureConfig.value();
 	std::copy(rttConfig.addr.begin(), rttConfig.addr.end(),
