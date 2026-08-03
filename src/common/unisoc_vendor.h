@@ -20,17 +20,27 @@
  * enum unisoc_nl80211_vendor_subcmds - UNISOC 80211 vendor subcommands identifiers
  *
  * @UNISOC_NL80211_VENDOR_SUBCMD_UNSPEC: Reserved value 0
+ * @UNISOC_NL80211_VENDOR_SUBCMD_SET_TD_POLICY: Transition mode command which is used to
+ *     tell driver/firmware to avoid roaming with low security
+ * @UNISOC_NL80211_VENDOR_SUBCMD_KEY_MGMT_SET_KEY: Set key operation that can be used to
+ *     configure PMK to the driver even when not connected.
  * @UNISOC_NL80211_VENDOR_SUBCMD_DO_ACS: ACS command/event which is used to
  *     invoke the ACS function in device and pass selected channels to hostapd.
+ * @UNISOC_NL80211_VENDOR_SUBCMD_GET_FEATURES: Command to get the features supported
+ *     by the driver. enum unisoc_vendor_features defines the possible features that
+ *     are encoded in UNISOC_VENDOR_ATTR_FEATURE_FLAGS
+ * @UNISOC_NL80211_VENDOR_SUBCMD_GET_PREFERRED_FREQ_LIST: Command to get P2P prefered
+ *     frequency list
  */
 enum unisoc_nl80211_vendor_subcmds {
 	UNISOC_NL80211_VENDOR_SUBCMD_UNSPEC = 0,
 	UNISOC_NL80211_VENDOR_SUBCMD_SET_TD_POLICY = 10,
 	UNISOC_NL80211_VENDOR_SUBCMD_KEY_MGMT_SET_KEY = 50,
 	UNISOC_NL80211_VENDOR_SUBCMD_DO_ACS = 54,
+	UNISOC_NL80211_VENDOR_SUBCMD_GET_FEATURES = 55,
 	UNISOC_NL80211_VENDOR_SUBCMD_GET_PREFERRED_FREQ_LIST = 103,
-	UNISOC_NL80211_VENDOR_SUBCMD_GET_CHAIN_RSSI = 138,
-	UNISOC_NL80211_VENDOR_SUBCMD_MAX = 139
+	UNISOC_NL80211_VENDOR_SUBCMD_AFTER_LAST,
+	UNISOC_NL80211_VENDOR_SUBCMD_MAX = UNISOC_NL80211_VENDOR_SUBCMD_AFTER_LAST - 1,
 };
 
 /**
@@ -71,11 +81,7 @@ enum unisoc_nl80211_vendor_attr_acs_offload {
 enum unisoc_vendor_attr {
 	UNISOC_VENDOR_ATTR_INVALID = 0,
 	UNISOC_VENDOR_ATTR_TD_POLICY = 5,
-	/* An array of unsigned 32-bit values used by
-	 * UNISOC_NL80211_VENDOR_SUBCMD_GET_CHAIN_RSSI command to report the
-	 * current RSSI of each antenna.
-	 */
-	UNISOC_VENDOR_ATTR_ANT_RSSI = 48,
+	UNISOC_VENDOR_ATTR_FEATURE_FLAGS = 7,
 	/* keep last */
 	UNISOC_VENDOR_ATTR_AFTER_LAST,
 	UNISOC_VENDOR_ATTR_MAX	= UNISOC_VENDOR_ATTR_AFTER_LAST - 1,
@@ -142,6 +148,31 @@ enum unisoc_iface_type {
 	UNISOC_IFACE_TYPE_P2P_GO,
 	UNISOC_IFACE_TYPE_IBSS,
 	UNISOC_IFACE_TYPE_TDLS,
+};
+
+/**
+ * enum unisoc_vendor_features - Vendor driver/firmware feature flags
+ *
+ * @UNISOC_VENDOR_FEATURE_KEY_MGMT_OFFLOAD: Device supports key management offload,
+ *     a mechanism where the station's firmware does the exchange with the AP to
+ *     establish the temporal keys after roaming, rather than having the user
+ *     space wpa_supplicant do it.
+ * @UNISOC_VENDOR_FEATURE_SUPPORT_HW_MODE_ANY: Device supports automatic band
+ *     selection based on channel selection results.
+ * @UNISOC_VENDOR_FEATURE_RSN_OVERRIDE_STA: Flag indicates that the driver/firmware
+ *     supports RSNE/RSNXE overriding in STA mode. Supplicant should use RSN
+ *     overriding elements use only when the driver indicates this feature flag.
+ *     For BSS selection offload to the driver case, the driver shall strip/modify
+ *     the RSN Selection element indicated in connect request elements or add the element
+ *     if none was provided based on the BSS selected by the driver
+ */
+enum unisoc_vendor_features {
+	UNISOC_VENDOR_FEATURE_KEY_MGMT_OFFLOAD = 0,
+	UNISOC_VENDOR_FEATURE_SUPPORT_HW_MODE_ANY = 1,
+	UNISOC_VENDOR_FEATURE_RSN_OVERRIDE_STA = 25,
+	/* keep last */
+	UNISOC_VENDOR_FEATURE_LAST,
+	UNISOC_VENDOR_FEATURE_MAX = UNISOC_VENDOR_FEATURE_LAST - 1
 };
 
 #endif /* UNISOC_VENDOR_H */
