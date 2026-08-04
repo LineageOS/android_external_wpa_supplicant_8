@@ -1571,6 +1571,9 @@ static int wiphy_info_handler(struct nl_msg *msg, void *arg)
 				case UNISOC_NL80211_VENDOR_SUBCMD_GET_FEATURES:
 					drv->get_features_vendor_cmd_avail = 1;
 					break;
+				case UNISOC_NL80211_VENDOR_SUBCMD_CONNECT_EXT:
+					drv->connect_ext_vendor_cmd_avail = 1;
+					break;
 				default:
 					break;
 				}
