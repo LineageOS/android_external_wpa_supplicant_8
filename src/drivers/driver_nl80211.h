@@ -225,6 +225,7 @@ struct wpa_driver_nl80211_data {
 	unsigned int unsol_bcast_probe_resp:1;
 	unsigned int qca_do_acs:1;
 	unsigned int brcm_do_acs:1;
+	unsigned int unisoc_do_acs:1;
 	unsigned int uses_6ghz:1;
 	unsigned int chip_vendor_id;
 	unsigned int os_vendor_id;

@@ -27,6 +27,7 @@
 #include "common/qca-vendor.h"
 #include "common/qca-vendor-attr.h"
 #include "common/brcm_vendor.h"
+#include "common/unisoc_vendor.h"
 #include "common/ieee802_11_defs.h"
 #include "common/ieee802_11_common.h"
 #include "common/wpa_common.h"
@@ -49,6 +50,9 @@
 #ifdef ANDROID
 #include <sys/system_properties.h>
 #endif /* ANDROID */
+#ifdef CONFIG_DRIVER_NL80211_UNISOC
+#include "driver_nl80211_unisoc.h"
+#endif /* CONFIG_DRIVER_NL80211_UNISOC */
 
 #ifndef NETLINK_CAP_ACK
 #define NETLINK_CAP_ACK 10
@@ -2551,7 +2555,7 @@ wpa_driver_nl80211_drv_init_rfkill(struct wpa_driver_nl80211_data *drv)
 
 static void nl80211_set_vendor_ops(struct wpa_driver_nl80211_data *drv)
 {
-	extern const struct wpa_driver_nl80211_vendor_ops brcm_vendor_ops, intel_vendor_ops, qca_vendor_ops;
+	extern const struct wpa_driver_nl80211_vendor_ops brcm_vendor_ops, intel_vendor_ops, qca_vendor_ops, unisoc_vendor_ops;
 
 	if (drv->chip_vendor_id == OUI_BRCM) {
 		drv->vendor_ops = &brcm_vendor_ops;
@@ -2559,6 +2563,8 @@ static void nl80211_set_vendor_ops(struct wpa_driver_nl80211_data *drv)
 		drv->vendor_ops = &intel_vendor_ops;
 	} else if (drv->chip_vendor_id == OUI_QCA) {
 		drv->vendor_ops = &qca_vendor_ops;
+	} else if (drv->chip_vendor_id == OUI_UNISOC) {
+		drv->vendor_ops = &unisoc_vendor_ops;
 	} else {
 		drv->vendor_ops = NULL;
 	}
@@ -14031,7 +14037,7 @@ static int preferred_freq_info_handler(struct nl_msg *msg, void *arg)
 	}
 	return NL_SKIP;
 }
-
+#endif /* CONFIG_DRIVER_NL80211_QCA */
 
 static int nl80211_get_pref_freq_list(void *priv,
 				      enum wpa_driver_if_type if_type,
@@ -14040,6 +14046,13 @@ static int nl80211_get_pref_freq_list(void *priv,
 {
 	struct i802_bss *bss = priv;
 	struct wpa_driver_nl80211_data *drv = bss->drv;
+
+#ifdef CONFIG_DRIVER_NL80211_UNISOC
+	if (drv->chip_vendor_id == OUI_UNISOC)
+		return nl80211_unisoc_get_pref_freq_list(priv, if_type, num, freq_list);
+#endif /* CONFIG_DRIVER_NL80211_UNISOC */
+
+#ifdef CONFIG_DRIVER_NL80211_QCA
 	struct nl_msg *msg;
 	int ret;
 	unsigned int i;
@@ -14112,8 +14125,11 @@ static int nl80211_get_pref_freq_list(void *priv,
 	}
 
 	return 0;
+#endif /* CONFIG_DRIVER_NL80211_QCA */
+	return -1;
 }
 
+#ifdef CONFIG_DRIVER_NL80211_QCA
 
 static int nl80211_set_prob_oper_freq(void *priv, unsigned int freq)
 {
@@ -15099,11 +15115,11 @@ fail:
 static int nl80211_do_acs(void *priv, struct drv_acs_params *params)
 {
 #if defined(CONFIG_DRIVER_NL80211_QCA) || defined(CONFIG_DRIVER_NL80211_BRCM) \
-	|| defined(CONFIG_DRIVER_NL80211_SYNA)
+	|| defined(CONFIG_DRIVER_NL80211_SYNA) || defined(CONFIG_DRIVER_NL80211_UNISOC)
 	struct i802_bss *bss = priv;
 	struct wpa_driver_nl80211_data *drv = bss->drv;
 #endif /* CONFIG_DRIVER_NL80211_QCA || CONFIG_DRIVER_NL80211_BRCM \
-	  || defined(CONFIG_DRIVER_NL80211_SYNA) */
+	  || CONFIG_DRIVER_NL80211_SYNA || CONFIG_DRIVER_NL80211_UNISOC */
 
 #ifdef CONFIG_DRIVER_NL80211_QCA
 	if (drv->qca_do_acs)
@@ -15114,6 +15130,11 @@ static int nl80211_do_acs(void *priv, struct drv_acs_params *params)
 	if (drv->brcm_do_acs)
 		return wpa_driver_do_broadcom_acs(drv, params);
 #endif /* CONFIG_DRIVER_NL80211_BRCM || CONFIG_DRIVER_NL80211_SYNA */
+
+#ifdef CONFIG_DRIVER_NL80211_UNISOC
+	if (drv->unisoc_do_acs)
+		return nl80211_unisoc_do_acs(bss, params);
+#endif /* CONFIG_DRIVER_NL80211_UNISOC */
 
 	return -1;
 }
@@ -15393,6 +15414,17 @@ static int nl80211_update_connection_params(
 		return ret;
 	}
 #endif /* CONFIG_DRIVER_NL80211_BRCM || CONFIG_DRIVER_NL80211_SYNA */
+
+#ifdef CONFIG_DRIVER_NL80211_UNISOC
+	if (drv->chip_vendor_id == OUI_UNISOC && mask & WPA_DRV_UPDATE_TD_POLICY) {
+		ret = nl80211_unisoc_set_td_policy(priv, params->td_policy);
+		if (ret) {
+			wpa_dbg(drv->ctx, MSG_DEBUG, "nl80211: Update connect params command failed: ret=%d (%s)",
+				ret, strerror(-ret));
+		}
+		return ret;
+	}
+#endif /* CONFIG_DRIVER_NL80211_UNISOC */
 
 	msg = nl80211_bss_msg(bss, 0, NL80211_CMD_UPDATE_CONNECT_PARAMS);
 	if (!msg)
@@ -17052,7 +17084,6 @@ const struct wpa_driver_ops wpa_driver_nl80211_ops = {
 	.roaming = nl80211_roaming,
 	.disable_fils = nl80211_disable_fils,
 	.set_band = nl80211_set_band,
-	.get_pref_freq_list = nl80211_get_pref_freq_list,
 	.set_prob_oper_freq = nl80211_set_prob_oper_freq,
 	.p2p_lo_start = nl80211_p2p_lo_start,
 	.p2p_lo_stop = nl80211_p2p_lo_stop,
@@ -17077,6 +17108,7 @@ const struct wpa_driver_ops wpa_driver_nl80211_ops = {
 #endif /* CONFIG_NAN_USD */
 #endif /* CONFIG_DRIVER_NL80211_QCA */
 	.do_acs = nl80211_do_acs,
+	.get_pref_freq_list = nl80211_get_pref_freq_list,
 #ifdef CONFIG_MBO
 	.get_bss_transition_status = nl80211_get_bss_transition_status,
 #endif /* CONFIG_MBO */

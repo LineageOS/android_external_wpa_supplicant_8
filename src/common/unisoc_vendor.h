@@ -1,0 +1,146 @@
+/*
+ * Unisoc Technologies Co., Ltd OUI and vendor specific assignments
+ * Copyright (c) 2026, Unisoc Technologies Co., Ltd.
+ *
+ * This software may be distributed under the terms of the BSD license.
+ * See README for more details.
+ */
+
+#ifndef UNISOC_VENDOR_H
+#define UNISOC_VENDOR_H
+
+/*
+ * This file is a registry of identifier assignments from the Unisoc
+ * OUI 40:45:DA for purposes other than MAC address assignment.
+ */
+
+#define OUI_UNISOC    0x4045da
+
+/**
+ * enum unisoc_nl80211_vendor_subcmds - UNISOC 80211 vendor subcommands identifiers
+ *
+ * @UNISOC_NL80211_VENDOR_SUBCMD_UNSPEC: Reserved value 0
+ * @UNISOC_NL80211_VENDOR_SUBCMD_DO_ACS: ACS command/event which is used to
+ *     invoke the ACS function in device and pass selected channels to hostapd.
+ */
+enum unisoc_nl80211_vendor_subcmds {
+	UNISOC_NL80211_VENDOR_SUBCMD_UNSPEC = 0,
+	UNISOC_NL80211_VENDOR_SUBCMD_SET_TD_POLICY = 10,
+	UNISOC_NL80211_VENDOR_SUBCMD_DO_ACS = 54,
+	UNISOC_NL80211_VENDOR_SUBCMD_GET_PREFERRED_FREQ_LIST = 103,
+	UNISOC_NL80211_VENDOR_SUBCMD_GET_CHAIN_RSSI = 138,
+	UNISOC_NL80211_VENDOR_SUBCMD_MAX = 139
+};
+
+/**
+ * enum unisoc_nl80211_vendor_attr_acs_offload - Define attributes to be used with
+ * vendor command/event UNISOC_NL80211_VENDOR_SUBCMD_DO_ACS.
+ */
+enum unisoc_nl80211_vendor_attr_acs_offload {
+	UNISOC_VENDOR_ATTR_ACS_CHANNEL_INVALID = 0,
+	UNISOC_VENDOR_ATTR_ACS_PRIMARY_CHANNEL = 1,
+	UNISOC_VENDOR_ATTR_ACS_SECONDARY_CHANNEL = 2,
+	UNISOC_VENDOR_ATTR_ACS_HW_MODE = 3,
+	UNISOC_VENDOR_ATTR_ACS_HT_ENABLED = 4,
+	UNISOC_VENDOR_ATTR_ACS_HT40_ENABLED = 5,
+	UNISOC_VENDOR_ATTR_ACS_VHT_ENABLED = 6,
+	UNISOC_VENDOR_ATTR_ACS_CHWIDTH = 7,
+	UNISOC_VENDOR_ATTR_ACS_CH_LIST = 8,
+	UNISOC_VENDOR_ATTR_ACS_VHT_SEG0_CENTER_CHANNEL = 9,
+	UNISOC_VENDOR_ATTR_ACS_VHT_SEG1_CENTER_CHANNEL = 10,
+	UNISOC_VENDOR_ATTR_ACS_FREQ_LIST = 11,
+	UNISOC_VENDOR_ATTR_ACS_PRIMARY_FREQUENCY = 12,
+	UNISOC_VENDOR_ATTR_ACS_SECONDARY_FREQUENCY = 13,
+	UNISOC_VENDOR_ATTR_ACS_VHT_SEG0_CENTER_FREQUENCY = 14,
+	UNISOC_VENDOR_ATTR_ACS_VHT_SEG1_CENTER_FREQUENCY = 15,
+	UNISOC_VENDOR_ATTR_ACS_EDMG_ENABLED = 16,
+	UNISOC_VENDOR_ATTR_ACS_EDMG_CHANNEL = 17,
+	UNISOC_VENDOR_ATTR_ACS_PUNCTURE_BITMAP = 18,
+	UNISOC_VENDOR_ATTR_ACS_EHT_ENABLED = 19,
+	UNISOC_VENDOR_ATTR_ACS_LAST_SCAN_AGEOUT_TIME = 20,
+	UNISOC_VENDOR_ATTR_ACS_LINK_ID = 21,
+	UNISOC_VENDOR_ATTR_ACS_EXCLUDE_6GHZ_NON_PSC_PRIMARY = 22,
+
+	/* keep last */
+	UNISOC_VENDOR_ATTR_ACS_AFTER_LAST,
+	UNISOC_VENDOR_ATTR_ACS_MAX =
+	UNISOC_VENDOR_ATTR_ACS_AFTER_LAST - 1
+};
+
+enum unisoc_vendor_attr {
+	UNISOC_VENDOR_ATTR_INVALID = 0,
+	UNISOC_VENDOR_ATTR_TD_POLICY = 5,
+	/* An array of unsigned 32-bit values used by
+	 * UNISOC_NL80211_VENDOR_SUBCMD_GET_CHAIN_RSSI command to report the
+	 * current RSSI of each antenna.
+	 */
+	UNISOC_VENDOR_ATTR_ANT_RSSI = 48,
+	/* keep last */
+	UNISOC_VENDOR_ATTR_AFTER_LAST,
+	UNISOC_VENDOR_ATTR_MAX	= UNISOC_VENDOR_ATTR_AFTER_LAST - 1,
+};
+
+enum unisoc_vendor_attr_get_preferred_freq_list {
+	UNISOC_VENDOR_ATTR_GET_PREFERRED_FREQ_LIST_INVALID,
+	/* A 32-unsigned value; the interface type/mode for which the preferred
+	 * frequency list is requested (see enum iface_type for possible
+	 * values); used in GET_PREFERRED_FREQ_LIST command from user-space to
+	 * kernel and in the kernel response back to user-space.
+	 */
+	UNISOC_VENDOR_ATTR_GET_PREFERRED_FREQ_LIST_IFACE_TYPE,
+	/* An array of 32-unsigned values; values are frequency (MHz); sent
+	 * from kernel space to user space.
+	 */
+	UNISOC_VENDOR_ATTR_GET_PREFERRED_FREQ_LIST,
+	/* An array of nested values as per enum unisoc_vendor_attr_pcl
+	 * attribute. Each element contains frequency (MHz), weight, and flag
+	 * bit mask indicating how the frequency should be used in P2P
+	 * negotiation; sent from kernel space to user space.
+	 */
+	UNISOC_VENDOR_ATTR_GET_PREFERRED_FREQ_LIST_WEIGHED_PCL,
+	/* keep last */
+	UNISOC_VENDOR_ATTR_GET_PREFERRED_FREQ_LIST_AFTER_LAST,
+	UNISOC_VENDOR_ATTR_GET_PREFERRED_FREQ_LIST_MAX =
+	UNISOC_VENDOR_ATTR_GET_PREFERRED_FREQ_LIST_AFTER_LAST - 1
+};
+
+/**
+ * unisoc_vendor_attr_pcl: Represents attributes for
+ * preferred channel list (PCL). These attributes are sent as part of
+ * UNISOC_VENDOR_ATTR_EXTERNAL_ACS_EVENT_PCL and
+ * UNISOC_NL80211_VENDOR_SUBCMD_GET_PREFERRED_FREQ_LIST.
+ */
+enum unisoc_vendor_attr_pcl {
+	UNISOC_VENDOR_ATTR_PCL_INVALID = 0,
+
+	/* Channel number (u8) */
+	UNISOC_VENDOR_ATTR_PCL_CHANNEL = 1,
+	/* Channel weightage (u8) */
+	UNISOC_VENDOR_ATTR_PCL_WEIGHT = 2,
+	/* Channel frequency (u32) in MHz */
+	UNISOC_VENDOR_ATTR_PCL_FREQ = 3,
+	/* Channel flags (u32)
+	 * bit 0 set: channel to be used for GO role,
+	 * bit 1 set: channel to be used on CLI role,
+	 * bit 2 set: channel must be considered for operating channel
+	 *                 selection & peer chosen operating channel should be
+	 *                 one of the channels with this flag set,
+	 * bit 3 set: channel should be excluded in GO negotiation
+	 */
+	UNISOC_VENDOR_ATTR_PCL_FLAG = 4,
+
+	/* Keep last */
+	UNISOC_VENDOR_ATTR_PCL_LAST,
+	UNISOC_VENDOR_ATTR_PCL_MAX = UNISOC_VENDOR_ATTR_PCL_LAST - 1
+};
+
+enum unisoc_iface_type {
+	UNISOC_IFACE_TYPE_STA,
+	UNISOC_IFACE_TYPE_AP,
+	UNISOC_IFACE_TYPE_P2P_CLIENT,
+	UNISOC_IFACE_TYPE_P2P_GO,
+	UNISOC_IFACE_TYPE_IBSS,
+	UNISOC_IFACE_TYPE_TDLS,
+};
+
+#endif /* UNISOC_VENDOR_H */

@@ -253,6 +253,7 @@ filegroup {
         "src/drivers/driver_nl80211_brcm.c",
         "src/drivers/driver_nl80211_intel.c",
         "src/drivers/driver_nl80211_qca.c",
+        "src/drivers/driver_nl80211_unisoc.c",
         "src/drivers/driver_nl80211_capa.c",
         "src/drivers/driver_nl80211_event.c",
         "src/drivers/driver_nl80211_monitor.c",
@@ -406,6 +407,7 @@ cc_defaults {
         "src/drivers/driver_nl80211_brcm.c",
         "src/drivers/driver_nl80211_intel.c",
         "src/drivers/driver_nl80211_qca.c",
+        "src/drivers/driver_nl80211_unisoc.c",
         "src/drivers/driver_nl80211_capa.c",
         "src/drivers/driver_nl80211_event.c",
         "src/drivers/driver_nl80211_monitor.c",
@@ -424,6 +426,7 @@ cc_defaults {
     ] + select(soong_config_variable("wpa_supplicant_8", "board_wlan_device"), {
         "bcmdhd": ["-DCONFIG_DRIVER_NL80211_BRCM"],
         "synadhd": ["-DCONFIG_DRIVER_NL80211_SYNA"],
+        "unisoc": ["-DCONFIG_DRIVER_NL80211_UNISOC"],
         default: ["-DCONFIG_DRIVER_NL80211_QCA"],
     }),
 }
@@ -459,6 +462,7 @@ hostapd_cc_defaults_type {
         "-DCONFIG_CTRL_IFACE",
         "-DCONFIG_CTRL_IFACE_UNIX",
         "-DCONFIG_SAE",
+        "-DCONFIG_OWE",
         "-DCONFIG_IEEE80211AC",
         "-DCONFIG_WEP",
         "-DCONFIG_WPS",
