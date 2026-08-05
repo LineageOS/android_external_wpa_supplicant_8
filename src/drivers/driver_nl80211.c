@@ -2577,9 +2577,15 @@ static void nl80211_set_vendor_ops(struct wpa_driver_nl80211_data *drv)
 	 * dummy implementation.
 	 */
 	char board[PROP_VALUE_MAX];
+	char qemu[PROP_VALUE_MAX];
 	__system_property_get("ro.product.board", board);
-	wpa_printf(MSG_DEBUG, "%s: ro.product.board='%s'", __func__, board);
-	if (strncmp(board, "cutf", 4) == 0) {
+	__system_property_get("ro.boot.qemu", qemu);
+	wpa_printf(MSG_DEBUG, "%s: ro.product.board='%s' ro.boot.qemu='%s'", __func__, board, qemu);
+	if (strncmp(board, "cutf", 4) == 0 ||
+	    strncmp(board, "goldfish", 8) == 0 ||
+	    strncmp(board, "ranchu", 6) == 0 ||
+	    strncmp(board, "emu", 3) == 0 ||
+	    strcmp(qemu, "1") == 0) {
 		wpa_printf(MSG_DEBUG,
 			"%s: emulator based target, setting drv->vendor_ops to NULL",
 			__func__);
