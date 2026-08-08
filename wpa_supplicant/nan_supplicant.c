@@ -4515,29 +4515,40 @@ wpas_nan_de_discovery_result(void *ctx, struct nan_discovery_result *res,
 			     const u8 *match_filter, size_t match_filter_len)
 {
 	struct wpa_supplicant *wpa_s = ctx;
-	const struct nan_pairing_cfg *pairing_cfg;
+	const struct nan_pairing_cfg *pairing_cfg = NULL;
 	const u8 *nonce = NULL;
 	const u8 *tag = NULL;
+	u16 bootstrap_methods = 0;
+	bool pairing_setup = false;
+	bool npk_caching = false;
+	bool pairing_verification = false;
 
-	pairing_cfg = nan_peer_get_pairing_cfg(wpa_s->nan, res->peer_addr, &nonce, &tag);
-	if (!pairing_cfg) {
-		wpa_printf(MSG_ERROR, "NAN: Failed to get pairing config for peer "
-				MACSTR, MAC2STR(res->peer_addr));
-		return;
-	}
-	u16 bootstrap_methods;
+	if (wpa_s->nan != NULL) {
+		pairing_cfg = nan_peer_get_pairing_cfg(wpa_s->nan, res->peer_addr,
+						       &nonce, &tag);
+		if (!pairing_cfg) {
+			wpa_printf(MSG_DEBUG,
+				   "NAN: Pairing config not available for peer " MACSTR,
+				   MAC2STR(res->peer_addr));
+		} else {
+			pairing_setup = pairing_cfg->pairing_setup;
+			npk_caching = pairing_cfg->npk_caching;
+			pairing_verification = pairing_cfg->pairing_verification;
+		}
 
-	if (nan_bootstrap_get_supported_methods(wpa_s->nan, res->peer_addr,
-				&bootstrap_methods) < 0) {
-		wpa_printf(MSG_ERROR, "NAN: Failed to get bootstrap methods for peer "
-				MACSTR, MAC2STR(res->peer_addr));
+		if (nan_bootstrap_get_supported_methods(wpa_s->nan, res->peer_addr,
+							&bootstrap_methods) < 0) {
+			wpa_printf(MSG_DEBUG,
+				   "NAN: Failed to get bootstrap methods for peer "
+				   MACSTR, MAC2STR(res->peer_addr));
+		}
 	}
 
 	wpas_notify_nan_discovery_result(wpa_s, res,
-                                         match_filter, match_filter_len,
-					 pairing_cfg->pairing_setup,
-					 pairing_cfg->npk_caching,
-					 pairing_cfg->pairing_verification,
+					 match_filter, match_filter_len,
+					 pairing_setup,
+					 npk_caching,
+					 pairing_verification,
 					 bootstrap_methods,
 					 nonce, tag);
 }
