@@ -482,7 +482,115 @@ void wpa_supplicant_mark_disassoc(struct wpa_supplicant *wpa_s)
 }
 
 
-static void wpa_find_assoc_pmkid(struct wpa_supplicant *wpa_s)
+static int wpa_find_assoc_pmkid_okc(struct wpa_supplicant *wpa_s,
+				     struct wpa_ie_data *ie,
+				     struct rsn_pmksa_cache_entry *cur_pmksa,
+				     int authorized)
+{
+#if !defined(CONFIG_NO_WPA)
+	struct rsn_pmksa_cache_entry *okc_entry;
+	u8 derived_pmkid[PMKID_LEN];
+	const u8 *aa;
+	u8 bssid[ETH_ALEN];
+	size_t i;
+
+	if (!wpa_s->current_ssid ||
+	    !(wpa_s->current_ssid->proactive_key_caching < 0 ?
+	      wpa_s->conf->okc : wpa_s->current_ssid->proactive_key_caching) ||
+	    !(wpa_s->current_ssid->proto & WPA_PROTO_RSN)) {
+		wpa_dbg(wpa_s, MSG_DEBUG,
+			"OKC: Proactive key caching not enabled");
+		return -1;
+	}
+
+	if (!cur_pmksa) {
+		wpa_dbg(wpa_s, MSG_DEBUG, "OKC: Current PMKSA not set");
+		return -1;
+	}
+
+	/*
+	 * SAE and FILS reuse the original PMKID when cloning, so the direct
+	 * PMKID lookup in wpa_find_assoc_pmkid() would have already matched.
+	 * No point trying OKC for these AKMs.
+	 */
+	if (wpa_key_mgmt_sae(cur_pmksa->akmp) ||
+	    wpa_key_mgmt_fils(cur_pmksa->akmp)) {
+		wpa_dbg(wpa_s, MSG_DEBUG, "OKC: Current PMKSA AKM is SAE/FILS");
+		return -1;
+	}
+
+	/*
+	 * wpa_s->bssid is not updated to the newly associated bssid yet,
+	 * fetch it from the driver.
+	 */
+	if (wpa_drv_get_bssid(wpa_s, bssid) < 0 || is_zero_ether_addr(bssid)) {
+		wpa_dbg(wpa_s, MSG_ERROR, "OKC: Fetching BSSID failed");
+		return -1;
+	}
+
+	aa = wpa_s->valid_links ? wpa_s->ap_mld_addr : bssid;
+
+	/*
+	 * Skip OKC fallback if a PMKSA cache entry already exists for the
+	 * target AP, the direct PMKID search loop already compared all PMKIDs
+	 * in the (Re)Association Request frame RSNE against it and found no
+	 * match.
+	 */
+	if (pmksa_cache_get(wpa_sm_get_pmksa_cache(wpa_s->wpa), aa,
+			    wpa_s->own_addr, NULL,
+			    wpa_s->current_ssid, 0)) {
+		wpa_dbg(wpa_s, MSG_DEBUG,
+			"OKC: Newly associated BSSID already has PMKSA entry");
+		return -1;
+	}
+
+	wpa_dbg(wpa_s, MSG_DEBUG,
+		"RSN: No direct PMKID match found - trying OKC for "
+		MACSTR " to identify driver-derived PMKID", MAC2STR(aa));
+
+	pmksa_cache_derive_pmkid(cur_pmksa, aa, wpa_s->own_addr, derived_pmkid);
+
+	for (i = 0; i < ie->num_pmkid; i++) {
+		if (os_memcmp(derived_pmkid, ie->pmkid + i * PMKID_LEN,
+			      PMKID_LEN) != 0)
+			continue;
+
+		/* PMKID matched - now create the OKC cache entry and set it as
+		 * current. */
+		wpa_dbg(wpa_s, MSG_DEBUG,
+			"RSN: PMKSA cache entry found via OKC for " MACSTR,
+			MAC2STR(aa));
+		okc_entry = pmksa_cache_clone_entry(
+			wpa_sm_get_pmksa_cache(wpa_s->wpa), cur_pmksa, aa);
+		if (!okc_entry)
+			return -1;
+		/*
+		 * When the association is already authorized (4-Way Handshake
+		 * was handled by the driver/firmware), the OKC PMKSA entry
+		 * should not be marked as opportunistic since there is no
+		 * pending handshake that would later confirm and clear the
+		 * flag.
+		 */
+		if (authorized) {
+			wpa_dbg(wpa_s, MSG_DEBUG,
+				"RSN: Port already authorized - marking OKC PMKSA entry as non-opportunistic (4-Way Handshake completed by the driver/firmware)");
+			okc_entry->opportunistic = 0;
+		}
+		pmksa_cache_set_current(wpa_s->wpa, okc_entry->pmkid, NULL,
+					NULL, 0, NULL, 0, true);
+		eapol_sm_notify_pmkid_attempt(wpa_s->eapol);
+		wpa_sm_set_pmk_from_pmksa(wpa_s->wpa);
+		return 0;
+	}
+
+	wpa_dbg(wpa_s, MSG_DEBUG,
+		"RSN: OKC derived PMKID does not match any PMKID in (Re)Associaton Request frame RSNE");
+#endif /* !CONFIG_NO_WPA */
+	return -1;
+}
+
+
+static void wpa_find_assoc_pmkid(struct wpa_supplicant *wpa_s, bool authorized)
 {
 	struct wpa_ie_data ie;
 	int pmksa_set = -1;
@@ -511,6 +619,11 @@ static void wpa_find_assoc_pmkid(struct wpa_supplicant *wpa_s)
 			break;
 		}
 	}
+
+	if (pmksa_set != 0 &&
+	    (wpa_s->drv_flags2 & WPA_DRIVER_FLAGS2_OKC_PMKID_IN_ASSOC))
+		pmksa_set = wpa_find_assoc_pmkid_okc(wpa_s, &ie, cur_pmksa,
+						     authorized);
 
 	wpa_dbg(wpa_s, MSG_DEBUG, "RSN: PMKID from assoc IE %sfound from "
 		"PMKSA cache", pmksa_set == 0 ? "" : "not ");
@@ -1950,6 +2063,7 @@ static int wpa_supplicant_connect_ml_missing(struct wpa_supplicant *wpa_s,
 {
 	int *freqs;
 	u16 missing_links = 0, removed_links, usable_links;
+	int link_id;
 
 	if (!((wpa_s->drv_flags2 & WPA_DRIVER_FLAGS2_MLO) &&
 	      (wpa_s->drv_flags & WPA_DRIVER_FLAGS_SME)))
@@ -1979,6 +2093,21 @@ static int wpa_supplicant_connect_ml_missing(struct wpa_supplicant *wpa_s,
 
 	freqs[0] = selected->freq;
 	freqs[1] = 0;
+
+	/*
+	 * Also visit the channels of the missing links. The ML probe request
+	 * on the association link's channel is sufficient when the AP MLD
+	 * responds to it with complete per-STA profiles, but not all APs do
+	 * so. Scanning the channels of the missing links allows the
+	 * information to be updated from the Beacon or Probe Response frames
+	 * of the affiliated APs themselves.
+	 */
+	for_each_link(missing_links, link_id) {
+		int freq = selected->mld_links[link_id].freq;
+
+		if (freq)
+			int_array_add_unique(&freqs, freq);
+	}
 
 	wpa_s->manual_scan_passive = 0;
 	wpa_s->manual_scan_use_id = 0;
@@ -2671,6 +2800,12 @@ static int _wpa_supplicant_event_scan_results(struct wpa_supplicant *wpa_s,
 		wpa_dbg(wpa_s, MSG_DEBUG, "Do not use results from externally requested scan operation for network selection");
 		wpa_scan_results_free(scan_res);
 		return 0;
+	}
+
+	if (data && data->scan_info.aborted) {
+		wpa_dbg(wpa_s, MSG_DEBUG,
+			"Scan was aborted - do not use the incomplete scan results to trigger new operations");
+		goto scan_work_done;
 	}
 
 	if (sme_proc_obss_scan(wpa_s) > 0)
@@ -3536,7 +3671,8 @@ static void wpas_parse_connection_info_link(struct wpa_supplicant *wpa_s,
 		return;
 	}
 
-	sta_cw = get_supported_channel_width(&req_persta_elems);
+	sta_cw = get_supported_channel_width(&req_persta_elems,
+					     wpa_s->links[i].freq);
 	ap_cw = get_operation_channel_width(&resp_persta_elems);
 
 	if (wpa_s->connection_vht || wpa_s->connection_he ||
@@ -3622,7 +3758,8 @@ static void wpas_parse_connection_info(struct wpa_supplicant *wpa_s,
 	}
 #endif /* CONFIG_PMKSA_PRIVACY */
 
-	sta_supported_chan_width = get_supported_channel_width(&req_elems);
+	sta_supported_chan_width = get_supported_channel_width(&req_elems,
+							       freq);
 	ap_operation_chan_width = get_operation_channel_width(&resp_elems);
 	if (wpa_s->connection_vht || wpa_s->connection_he ||
 		wpa_s->connection_eht) {
@@ -3655,10 +3792,25 @@ static void wpas_parse_connection_info(struct wpa_supplicant *wpa_s,
 	if (req_mlbuf && resp_mlbuf) {
 		int i;
 
-		for_each_link(wpa_s->valid_links, i)
-			wpas_parse_connection_info_link(wpa_s, i,
-							&req_elems, &resp_elems,
-							req_mlbuf, resp_mlbuf);
+		for_each_link(wpa_s->valid_links, i) {
+			struct wpabuf *req_copy, *resp_copy;
+
+			/*
+			 * ieee802_11_parse_link_profile() may defragment the
+			 * Multi-Link element subelements in-place, modifying
+			 * the buffer contents. Parse a fresh copy for each link
+			 * so that one link's defragmentation does not corrupt
+			 * the buffer used when parsing the remaining links.
+			 */
+			req_copy = wpabuf_dup(req_mlbuf);
+			resp_copy = wpabuf_dup(resp_mlbuf);
+			if (req_copy && resp_copy)
+				wpas_parse_connection_info_link(
+					wpa_s, i, &req_elems, &resp_elems,
+					req_copy, resp_copy);
+			wpabuf_free(req_copy);
+			wpabuf_free(resp_copy);
+		}
 	}
 	wpabuf_free(req_mlbuf);
 	wpabuf_free(resp_mlbuf);
@@ -3856,7 +4008,8 @@ static int wpa_supplicant_event_associnfo(struct wpa_supplicant *wpa_s,
 			if (wpa_sm_set_assoc_wpa_ie(wpa_s->wpa, p, len))
 				break;
 			found = 1;
-			wpa_find_assoc_pmkid(wpa_s);
+			wpa_find_assoc_pmkid(wpa_s,
+					     data->assoc_info.authorized);
 		}
 #ifndef CONFIG_NO_WPA
 		if (!found_x && p[0] == WLAN_EID_RSNX) {
@@ -4757,8 +4910,8 @@ out:
 }
 
 
-static void wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
-				       union wpa_event_data *data)
+static int wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
+				      union wpa_event_data *data)
 {
 	u8 bssid[ETH_ALEN];
 	int ft_completed, already_authorized;
@@ -4773,13 +4926,13 @@ static void wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
 #ifdef CONFIG_AP
 	if (wpa_s->ap_iface) {
 		if (!data)
-			return;
+			return 0;
 		hostapd_notif_assoc(wpa_s->ap_iface->bss[0],
 				    data->assoc_info.addr,
 				    data->assoc_info.req_ies,
 				    data->assoc_info.req_ies_len, NULL, 0,
 				    NULL, data->assoc_info.reassoc);
-		return;
+		return 0;
 	}
 #endif /* CONFIG_AP */
 
@@ -4798,7 +4951,7 @@ static void wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
 				data->assoc_info.resp_ies_len, &parse, use_sha384,
 				reassoc_resp) < 0) {
 				wpa_printf(MSG_DEBUG, "Failed to parse FT IEs");
-				return;
+				return -1;
 			}
 			if (parse.rsn_pmkid != NULL) {
 				wpa_set_ft_completed(wpa_s->wpa);
@@ -4815,14 +4968,14 @@ static void wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
 		wpa_dbg(wpa_s, MSG_ERROR, "Failed to get BSSID");
 		wpa_supplicant_deauthenticate(
 			wpa_s, WLAN_REASON_DEAUTH_LEAVING);
-		return;
+		return -1;
 	}
 
 	if (wpa_drv_get_mlo_info(wpa_s) < 0) {
 		wpa_dbg(wpa_s, MSG_ERROR, "Failed to get MLO connection info");
 		wpa_supplicant_deauthenticate(wpa_s,
 					      WLAN_REASON_DEAUTH_LEAVING);
-		return;
+		return -1;
 	}
 
 	if (ft_completed &&
@@ -4832,13 +4985,13 @@ static void wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
 		if (!wpa_supplicant_update_current_bss(wpa_s, bssid)) {
 			wpa_printf(MSG_ERROR,
 				   "Can't find target AP's information!");
-			return;
+			return 0;
 		}
 		wpa_supplicant_assoc_update_ie(wpa_s);
 	}
 
 	if (data && wpa_supplicant_event_associnfo(wpa_s, data) < 0)
-		return;
+		return -1;
 	/*
 	 * FILS authentication can share the same mechanism to mark the
 	 * connection fully authenticated, so set ft_completed also based on
@@ -4896,13 +5049,13 @@ static void wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
 		if (wpa_supplicant_select_config(wpa_s, data) < 0) {
 			wpa_supplicant_deauthenticate(
 				wpa_s, WLAN_REASON_DEAUTH_LEAVING);
-			return;
+			return -1;
 		}
 	}
 
 	if (!(wpa_s->drv_flags & WPA_DRIVER_FLAGS_SME) &&
 	    data && wpa_supplicant_use_own_rsne_params(wpa_s, data) < 0)
-		return;
+		return -1;
 
 	multi_ap_set_4addr_mode(wpa_s);
 
@@ -4972,7 +5125,7 @@ static void wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
 			"Failed to set MLO connection info to wpa_sm");
 		wpa_supplicant_deauthenticate(wpa_s,
 					      WLAN_REASON_DEAUTH_LEAVING);
-		return;
+		return -1;
 	}
 
 	if (wpa_s->l2)
@@ -5032,8 +5185,10 @@ static void wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
 		wpa_supplicant_set_state(wpa_s, WPA_COMPLETED);
 		eapol_sm_notify_portValid(wpa_s->eapol, true);
 		eapol_sm_notify_eap_success(wpa_s->eapol, true);
-	} else if ((wpa_s->drv_flags & WPA_DRIVER_FLAGS_4WAY_HANDSHAKE_PSK) &&
-		   wpa_key_mgmt_wpa_psk(wpa_s->key_mgmt)) {
+	} else if (((wpa_s->drv_flags & WPA_DRIVER_FLAGS_4WAY_HANDSHAKE_PSK) &&
+		    wpa_key_mgmt_wpa_psk(wpa_s->key_mgmt)) ||
+		   ((wpa_s->drv_flags2 & WPA_DRIVER_FLAGS2_OWE_OFFLOAD_STA) &&
+		    wpa_s->key_mgmt == WPA_KEY_MGMT_OWE)) {
 		if (already_authorized) {
 			/*
 			 * We are done; the driver will take care of RSN 4-way
@@ -5068,7 +5223,7 @@ static void wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
 				wpa_s->key_mgmt);
 			wpa_supplicant_deauthenticate(
 				wpa_s, WLAN_REASON_DEAUTH_LEAVING);
-			return;
+			return -1;
 		}
 		os_memcpy(wpa_s->bssid, bssid, ETH_ALEN);
 		wpa_s->assoc_freq = data->assoc_info.freq;
@@ -5138,7 +5293,7 @@ static void wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
 			wpa_msg(wpa_s, MSG_INFO, "Failed to init IBSS RSN");
 			wpa_supplicant_deauthenticate(
 				wpa_s, WLAN_REASON_DEAUTH_LEAVING);
-			return;
+			return -1;
 		}
 
 		ibss_rsn_set_psk(wpa_s->ibss_rsn, wpa_s->current_ssid->psk);
@@ -5180,6 +5335,8 @@ static void wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
 
 	if (wpa_s->current_ssid && wpa_s->current_ssid->enable_4addr_mode)
 		wpa_supplicant_set_4addr_mode(wpa_s);
+
+	return 0;
 }
 
 
@@ -5329,11 +5486,11 @@ static void wpa_supplicant_event_disassoc_finish(struct wpa_supplicant *wpa_s,
 #ifdef CONFIG_DPP2
 	wpas_dpp_send_conn_status_result(wpa_s, DPP_STATUS_AUTH_FAILURE);
 #endif /* CONFIG_DPP2 */
+	wpa_supplicant_mark_disassoc(wpa_s);
 	if (wpa_supplicant_dynamic_keys(wpa_s)) {
 		wpa_dbg(wpa_s, MSG_DEBUG, "Disconnect event - remove keys");
 		wpa_clear_keys(wpa_s, wpa_s->bssid);
 	}
-	wpa_supplicant_mark_disassoc(wpa_s);
 
 	if (curr)
 		wpa_bss_remove(wpa_s, curr, "Connection to AP lost");
@@ -5904,6 +6061,9 @@ static void wpas_event_deauth(struct wpa_supplicant *wpa_s,
 
 	wpa_reset_ft_completed(wpa_s->wpa);
 
+	if (wpa_s->drv_flags & WPA_DRIVER_FLAGS_SME)
+		sme_event_deauth(wpa_s, info);
+
 	wpas_event_disconnect(wpa_s, addr, reason_code,
 			      locally_generated, ie, ie_len, 1);
 }
@@ -5995,6 +6155,7 @@ void wpa_supplicant_update_channel_list(struct wpa_supplicant *wpa_s,
 	dl_list_for_each(ifs, &wpa_s->radio->ifaces, struct wpa_supplicant,
 			 radio_list) {
 		bool was_6ghz_enabled;
+		char alpha2[3];
 
 		wpa_printf(MSG_DEBUG, "%s: Updating hw mode",
 			   ifs->ifname);
@@ -6007,7 +6168,27 @@ void wpa_supplicant_update_channel_list(struct wpa_supplicant *wpa_s,
 		}
 		free_hw_features(ifs);
 		ifs->hw.modes = wpa_drv_get_hw_feature_data(
-			ifs, &ifs->hw.num_modes, &ifs->hw.flags, &dfs_domain);
+			ifs, &ifs->hw.num_modes, &ifs->hw.flags, &dfs_domain,
+			alpha2, sizeof(alpha2));
+
+		/* Keep hw_dfs_domain in sync with the latest driver data */
+		ifs->hw_dfs_domain = dfs_domain;
+
+		/*
+		 * If device_country was not set via a REGDOM_TYPE_COUNTRY
+		 * event (e.g., on Android where the country is pre-configured
+		 * before wpa_supplicant starts and no regdom change event is
+		 * sent), populate it from the alpha2 returned by the driver.
+		 */
+		if (!ifs->device_country_set && alpha2[0] && alpha2[1]) {
+			ifs->device_country[0] = alpha2[0];
+			ifs->device_country[1] = alpha2[1];
+			ifs->device_country[2] = '\0';
+			ifs->device_country_set = true;
+			wpa_printf(MSG_DEBUG,
+				   "%s: Device country code set to '%s' from hw feature data",
+				   ifs->ifname, ifs->device_country);
+		}
 
 		was_6ghz_enabled = ifs->is_6ghz_enabled;
 		ifs->is_6ghz_enabled = wpas_is_6ghz_supported(ifs, true);
@@ -6949,7 +7130,11 @@ void wpa_supplicant_event(void *ctx, enum wpa_event_type event,
 			wpa_s->scs_reconfigure = true;
 		}
 #endif /* CONFIG_NO_ROBUST_AV */
-		wpa_supplicant_event_assoc(wpa_s, data);
+		if (wpa_supplicant_event_assoc(wpa_s, data) < 0) {
+			wpa_printf(MSG_DEBUG,
+				   "Skip assoc_auth handling - disconnected during assoc event processing");
+			break;
+		}
 		wpa_s->assoc_status_code = WLAN_STATUS_SUCCESS;
 		if (data &&
 		    (data->assoc_info.authorized ||

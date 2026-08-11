@@ -1088,43 +1088,6 @@ static int wpas_nan_pasn_auth_status_cb(void *ctx, const u8 *peer_addr,
 }
 
 
-static int wpas_nan_set_group_key_cb(void *ctx, enum wpa_alg alg,
-				     const u8 *addr, int key_idx, const u8 *seq,
-				     const u8 *key, size_t key_len,
-				     enum key_flag key_flags)
-{
-	struct wpa_supplicant *wpa_s = ctx;
-
-	return wpa_drv_set_key(wpa_s, -1, alg, addr, key_idx, 0,
-			       seq, RSN_PN_LEN, key, key_len, key_flags);
-}
-
-
-static int wpas_nan_get_seqnum_cb(void *ctx, int key_idx, u8 *seq,
-				  const u8 *ndi_addr)
-{
-	struct wpa_supplicant *wpa_s = ctx;
-
-	if (ndi_addr) {
-		wpa_s = wpas_nan_get_ndi_iface(wpa_s, ndi_addr);
-		if (!wpa_s) {
-			wpa_printf(MSG_DEBUG,
-				   "NAN: No NDI interface found for address "
-				   MACSTR, MAC2STR(ndi_addr));
-			return -1;
-		}
-
-		/* If the NDI GTK is not installed yet, RSC is 0 */
-		if (!wpa_s->ndi_gtk.id) {
-			os_memset(seq, 0, WPA_KEY_RSC_LEN);
-			return 0;
-		}
-	}
-
-	return wpa_drv_get_seqnum(wpa_s, NULL, key_idx, seq);
-}
-
-
 static int wpas_nan_update_pairing_credentials_cb(void *ctx, const u8 *nik,
 						  size_t nik_len,
 						  int cipher_ver,
@@ -1364,6 +1327,43 @@ wpas_nan_pasn_pairing_request_cb(void *ctx, const u8 *peer_nmi, u8 csid,
 }
 
 #endif /* CONFIG_PASN */
+
+
+static int wpas_nan_set_group_key_cb(void *ctx, enum wpa_alg alg,
+				     const u8 *addr, int key_idx, const u8 *seq,
+				     const u8 *key, size_t key_len,
+				     enum key_flag key_flags)
+{
+	struct wpa_supplicant *wpa_s = ctx;
+
+	return wpa_drv_set_key(wpa_s, -1, alg, addr, key_idx, 0,
+			       seq, RSN_PN_LEN, key, key_len, key_flags);
+}
+
+
+static int wpas_nan_get_seqnum_cb(void *ctx, int key_idx, u8 *seq,
+				  const u8 *ndi_addr)
+{
+	struct wpa_supplicant *wpa_s = ctx;
+
+	if (ndi_addr) {
+		wpa_s = wpas_nan_get_ndi_iface(wpa_s, ndi_addr);
+		if (!wpa_s) {
+			wpa_printf(MSG_DEBUG,
+				   "NAN: No NDI interface found for address "
+				   MACSTR, MAC2STR(ndi_addr));
+			return -1;
+		}
+
+		/* If the NDI GTK is not installed yet, RSC is 0 */
+		if (!wpa_s->ndi_gtk.id) {
+			os_memset(seq, 0, WPA_KEY_RSC_LEN);
+			return 0;
+		}
+	}
+
+	return wpa_drv_get_seqnum(wpa_s, NULL, key_idx, seq);
+}
 
 
 static int wpas_nan_get_peer_inactivity(void *ctx, const u8 *local_ndi,
@@ -4710,6 +4710,7 @@ void wpas_nan_de_deinit(struct wpa_supplicant *wpa_s)
 }
 
 
+#ifdef CONFIG_NAN
 static struct wpa_supplicant *
 wpas_nan_get_mgmt_iface(struct wpa_supplicant *wpa_s)
 {
@@ -4724,6 +4725,7 @@ wpas_nan_get_mgmt_iface(struct wpa_supplicant *wpa_s)
 
 	return wpa_s;
 }
+#endif /* CONFIG_NAN */
 
 void wpas_nan_de_rx_sdf(struct wpa_supplicant *wpa_s, const u8 *src,
 			const u8 *a3, unsigned int freq,
@@ -5209,7 +5211,6 @@ void wpas_nan_rx_naf(struct wpa_supplicant *wpa_s,
 
 	nan_action_rx(wpa_s->nan, mgmt, len);
 }
-#endif /* CONFIG_NAN */
 
 
 void wpas_nan_data_interface_removed(struct wpa_supplicant *wpa_s)
@@ -5223,3 +5224,4 @@ void wpas_nan_data_interface_removed(struct wpa_supplicant *wpa_s)
 	if (nan_dev_wpas)
 		nan_terminate_ndi_ndps(nan_dev_wpas->nan, wpa_s->own_addr);
 }
+#endif /* CONFIG_NAN */

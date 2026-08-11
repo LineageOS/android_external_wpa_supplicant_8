@@ -2132,10 +2132,7 @@ void wpas_notify_pr_device_found(struct wpa_supplicant *wpa_s,
 {
 	wpa_msg_global(wpa_s, MSG_INFO, PR_PEER_FOUND
 		       "peer_addr=" MACSTR
-		       " pasn_type=0x%02x name=%s"
-		       " edca=%d edca_ista=%d edca_rsta=%d"
-		       " ntb=%d ntb_ista=%d ntb_rsta=%d"
-		       " secure_ltf=%d 6ghz=%d freq=%d dik_valid=%d",
+		       " pasn_type=0x%02x name=%s edca=%d edca_ista=%d edca_rsta=%d ntb=%d ntb_ista=%d ntb_rsta=%d secure_ltf=%d 6ghz=%d freq=%d dik_valid=%d",
 		       MAC2STR(dev->pr_device_addr),
 		       dev->pr_caps.pasn_type,
 		       dev->pr_caps.device_name,
@@ -2158,5 +2155,4 @@ void wpas_notify_pr_ranging_terminated(struct wpa_supplicant *wpa_s, int reason)
 		       reason);
 	wpas_aidl_notify_rtt_continuous_ranging_terminated(wpa_s, reason);
 }
-
 #endif /* CONFIG_PR */

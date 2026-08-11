@@ -76,7 +76,7 @@
 
 const char *const wpa_supplicant_version =
 "wpa_supplicant v" VERSION_STR "\n"
-"Copyright (c) 2003-2024, Jouni Malinen <j@w1.fi> and contributors";
+"Copyright (c) 2003-2026, Jouni Malinen <j@w1.fi> and contributors";
 
 const char *const wpa_supplicant_license =
 "This software may be distributed under the terms of the BSD license.\n"
@@ -891,12 +891,33 @@ void wpa_clear_keys(struct wpa_supplicant *wpa_s, const u8 *addr)
 {
 	int i, max = 6;
 
-	/* MLME-DELETEKEYS.request */
-	for (i = 0; i < max; i++) {
-		if (wpa_s->keys_cleared & BIT(i))
-			continue;
-		wpa_drv_set_key(wpa_s, -1, WPA_ALG_NONE, NULL, i, 0, NULL, 0,
-				NULL, 0, KEY_FLAG_GROUP);
+	/* MLME-DELETEKEYS.request
+	 *
+	 * For still associated MLO connections, group keys are per-link and at
+	 * least in the case of Linux nl80211 interface, the cfg80211 validator
+	 * rejects DEL_KEY for group keys with link_id=-1 when wdev->valid_links
+	 * is set. Iterate over each valid link and pass the corresponding
+	 * link_id so the keys are properly cleared.
+	 */
+	if (wpa_s->valid_links && wpa_s->wpa_state > WPA_ASSOCIATED) {
+		int link_id;
+
+		for_each_link(wpa_s->valid_links, link_id) {
+			for (i = 0; i < max; i++) {
+				if (wpa_s->keys_cleared & BIT(i))
+					continue;
+				wpa_drv_set_key(wpa_s, link_id, WPA_ALG_NONE,
+						NULL, i, 0, NULL, 0,
+						NULL, 0, KEY_FLAG_GROUP);
+			}
+		}
+	} else {
+		for (i = 0; i < max; i++) {
+			if (wpa_s->keys_cleared & BIT(i))
+				continue;
+			wpa_drv_set_key(wpa_s, -1, WPA_ALG_NONE, NULL, i, 0,
+					NULL, 0, NULL, 0, KEY_FLAG_GROUP);
+		}
 	}
 	/* Pairwise Key ID 1 for Extended Key ID is tracked in bit 15 */
 	if (~wpa_s->keys_cleared & (BIT(0) | BIT(15)) && addr &&
@@ -1140,6 +1161,7 @@ void wpa_supplicant_set_state(struct wpa_supplicant *wpa_s,
 			      enum wpa_states state)
 {
 	enum wpa_states old_state = wpa_s->wpa_state;
+	int new_connection = wpa_s->new_connection;
 #if defined(CONFIG_FILS) && defined(IEEE8021X_EAPOL)
 	bool update_fils_connect_params = false;
 #endif /* CONFIG_FILS && IEEE8021X_EAPOL */
@@ -1264,12 +1286,6 @@ void wpa_supplicant_set_state(struct wpa_supplicant *wpa_s,
 #ifdef CONFIG_HS20
 		wpas_configure_frame_filters(wpa_s);
 #endif
-		if (wpa_s->conf->wfa_gen_capa == WFA_GEN_CAPA_PROTECTED &&
-		    pmf_in_use(wpa_s, wpa_s->bssid)) {
-			eloop_cancel_timeout(wpas_wfa_capab_tx, wpa_s, NULL);
-			eloop_register_timeout(0, 100000, wpas_wfa_capab_tx,
-					       wpa_s, NULL);
-		}
 	} else if (state == WPA_DISCONNECTED || state == WPA_ASSOCIATING ||
 		   state == WPA_ASSOCIATED) {
 		wpa_s->new_connection = 1;
@@ -1280,6 +1296,14 @@ void wpa_supplicant_set_state(struct wpa_supplicant *wpa_s,
 		sme_sched_obss_scan(wpa_s, 0);
 	}
 	wpa_s->wpa_state = state;
+
+	if (state == WPA_COMPLETED && new_connection &&
+	    wpa_s->conf->wfa_gen_capa == WFA_GEN_CAPA_PROTECTED &&
+	    pmf_in_use(wpa_s, wpa_s->bssid)) {
+		eloop_cancel_timeout(wpas_wfa_capab_tx, wpa_s, NULL);
+		eloop_register_timeout(0, 100000, wpas_wfa_capab_tx,
+				       wpa_s, NULL);
+	}
 
 #ifndef CONFIG_NO_ROBUST_AV
 	if (state == WPA_COMPLETED && dl_list_len(&wpa_s->active_scs_ids) &&
@@ -3825,6 +3849,138 @@ int wpas_populate_wfa_capa(struct wpa_supplicant *wpa_s, struct wpa_bss *bss,
 }
 
 
+#ifdef CONFIG_IEEE8021X_AUTH
+static bool wpas_set_802_1x_auth_alg(struct wpa_supplicant *wpa_s,
+				     struct wpa_bss *bss,
+				     struct wpa_ssid *ssid,
+				     struct wpa_driver_associate_params *params)
+{
+	const u8 *rsnxe;
+
+	if (!ssid->eap_over_auth_frame ||
+	    !(wpa_s->drv_flags2 & WPA_DRIVER_FLAGS2_802_1X_AUTH) ||
+	    !wpa_key_mgmt_wpa_ieee8021x(ssid->key_mgmt &
+					~WPA_KEY_MGMT_IEEE8021X))
+		return false;
+
+	params->ieee8021x_auth_supported = true;
+
+	if (!bss)
+		return false;
+
+	if (!wpa_key_mgmt_wpa_ieee8021x(wpa_s->key_mgmt &
+					~WPA_KEY_MGMT_IEEE8021X))
+		return false;
+
+	rsnxe = wpa_bss_get_ie(bss, WLAN_EID_RSNX);
+	if (ieee802_11_rsnx_capab(rsnxe,
+				  WLAN_RSNX_CAPAB_802_1X_IN_AUTH_FRAMES)) {
+		wpa_dbg(wpa_s, MSG_DEBUG,
+			"Using IEEE 802.1X authentication using Authentication frames");
+		return true;
+	}
+
+	return false;
+}
+#endif /* CONFIG_IEEE8021X_AUTH */
+
+
+#ifdef CONFIG_ENC_ASSOC
+
+bool wpas_eppke_ap_capable(struct wpa_supplicant *wpa_s,
+				  struct wpa_bss *bss, bool unauth_eppke)
+{
+	const u8 *ap_rsnxe;
+
+	if (!(wpa_s->drv_flags2 &
+	      WPA_DRIVER_FLAGS2_ASSOCIATION_FRAME_ENCRYPTION)) {
+		wpa_printf(MSG_DEBUG,
+			   "EPPKE: Driver does not support association frame encryption");
+		return false;
+	}
+
+	ap_rsnxe = wpa_bss_get_rsnxe(wpa_s, bss, NULL, false);
+
+	if (!ieee802_11_rsnx_capab(ap_rsnxe, WLAN_RSNX_CAPAB_KEK_IN_PASN)) {
+		wpa_printf(MSG_DEBUG, "EPPKE: AP does not support KEK_IN_PASN");
+		return false;
+	}
+
+	if (!ieee802_11_rsnx_capab(ap_rsnxe,
+				   WLAN_RSNX_CAPAB_ASSOC_FRAME_ENCRYPTION)) {
+		wpa_printf(MSG_DEBUG,
+			   "EPPKE: AP does not support association frame encryption");
+		return false;
+	}
+
+	if (unauth_eppke &&
+	    !ieee802_11_rsnx_capab(ap_rsnxe, WLAN_RSNX_CAPAB_UNAUTH_EPPKE)) {
+		wpa_printf(MSG_DEBUG,
+			   "EPPKE: AP does not support unauthenticated EPPKE");
+		return false;
+	}
+
+	return true;
+}
+
+
+static bool wpas_set_eppke_auth_alg(struct wpa_supplicant *wpa_s,
+				    struct wpa_bss *bss,
+				    struct wpa_ssid *ssid,
+				    struct wpa_driver_associate_params *params)
+{
+	const u8 *rsn;
+	struct wpa_ie_data ied;
+
+	if (!wpa_key_mgmt_eppke(ssid->key_mgmt) ||
+	    !(wpa_s->drv_flags2 & WPA_DRIVER_FLAGS2_EPPKE))
+		return false;
+
+	params->eppke_supported = true;
+
+	if (!bss)
+		return false;
+
+	rsn = wpa_bss_get_rsne(wpa_s, bss, ssid, false);
+	if (!rsn) {
+		wpa_dbg(wpa_s, MSG_DEBUG,
+			"EPPKE: Target BSS does not advertise RSN");
+		return false;
+	}
+
+	if (wpa_parse_wpa_ie(rsn, 2 + rsn[1], &ied)) {
+		wpa_printf(MSG_DEBUG, "EPPKE: Failed parsing RSNE data");
+		return false;
+	}
+
+	if (!(ied.key_mgmt & WPA_KEY_MGMT_EPPKE)) {
+		wpa_dbg(wpa_s, MSG_DEBUG,
+			"EPPKE: Target BSS does not advertise EPPKE AKM");
+		return false;
+	}
+
+	if (!wpa_key_mgmt_eppke(wpa_s->key_mgmt) &&
+	    !wpa_key_mgmt_sae_ext_key(wpa_s->key_mgmt)) {
+		wpa_dbg(wpa_s, MSG_DEBUG,
+			"EPPKE: Negotiated AKM is not an EPPKE Authentication AKM");
+		return false;
+	}
+
+	if (!wpas_eppke_ap_capable(wpa_s, bss,
+				   !!wpa_key_mgmt_eppke(wpa_s->key_mgmt))) {
+		wpa_dbg(wpa_s, MSG_DEBUG,
+			"EPPKE: Target BSS does not indicate support for EPPKE");
+		return false;
+	}
+
+	wpa_dbg(wpa_s, MSG_DEBUG, "Using EPPKE Authentication");
+
+	return true;
+}
+
+#endif /* CONFIG_ENC_ASSOC */
+
+
 static u8 * wpas_populate_assoc_ies(
 	struct wpa_supplicant *wpa_s,
 	struct wpa_bss *bss, struct wpa_ssid *ssid,
@@ -3991,15 +4147,14 @@ static u8 * wpas_populate_assoc_ies(
 #endif /* CONFIG_SAE */
 
 #ifdef CONFIG_IEEE8021X_AUTH
-	if (ssid->eap_over_auth_frame &&
-	    (wpa_s->drv_flags2 & WPA_DRIVER_FLAGS2_802_1X_AUTH) &&
-	    wpa_key_mgmt_wpa_ieee8021x(wpa_s->key_mgmt &
-				       ~WPA_KEY_MGMT_IEEE8021X)) {
-		wpa_dbg(wpa_s, MSG_DEBUG,
-			"IEEE 802.1X Authentication using Authentication frames");
+	if (wpas_set_802_1x_auth_alg(wpa_s, bss, ssid, params))
 		algs = WPA_AUTH_ALG_802_1X;
-	}
 #endif /* CONFIG_IEEE8021X_AUTH */
+
+#ifdef CONFIG_ENC_ASSOC
+	if (wpas_set_eppke_auth_alg(wpa_s, bss, ssid, params))
+		algs = WPA_AUTH_ALG_EPPKE;
+#endif /* CONFIG_ENC_ASSOC */
 
 	wpa_dbg(wpa_s, MSG_DEBUG, "Automatic auth_alg selection: 0x%x", algs);
 	if (ssid->auth_alg) {
@@ -4982,18 +5137,11 @@ static void wpas_start_assoc_cb(struct wpa_radio_work *work, int deinit)
 		}
 	}
 
-#ifdef CONFIG_ENC_ASSOC
-	if (wpa_key_mgmt_eppke(ssid->key_mgmt) &&
-	    wpa_s->drv_flags2 & WPA_DRIVER_FLAGS2_EPPKE) {
-		params.eppke_supported = true;
-		if (wpa_key_mgmt_sae_ext_key(params.key_mgmt_suite) ||
-		    wpa_key_mgmt_sae_ext_key(params.allowed_key_mgmts) ||
-		    wpa_key_mgmt_eppke(params.key_mgmt_suite)) {
-			wpa_dbg(wpa_s, MSG_DEBUG, "EPPKE authentication");
-			params.auth_alg = WPA_AUTH_ALG_EPPKE;
-		}
-	}
-#endif /* CONFIG_ENC_ASSOC */
+	if ((wpa_s->drv_flags2 & WPA_DRIVER_FLAGS2_OKC_PMKID_IN_ASSOC) &&
+	    (ssid->proactive_key_caching < 0 ? wpa_s->conf->okc :
+	     ssid->proactive_key_caching) &&
+	    (ssid->proto & WPA_PROTO_RSN))
+		params.okc_pmkid_in_assoc = true;
 
 	params.drop_unencrypted = use_crypt;
 
@@ -7977,11 +8125,17 @@ static int wpa_supplicant_init_iface(struct wpa_supplicant *wpa_s,
 	wpa_sm_set_param(wpa_s->wpa, WPA_PARAM_FT_PREPEND_PMKID,
 			 wpa_s->conf->ft_prepend_pmkid);
 
-	wpa_s->hw.modes = wpa_drv_get_hw_feature_data(wpa_s,
-						      &wpa_s->hw.num_modes,
-						      &wpa_s->hw.flags,
-						      &dfs_domain);
+	wpa_s->hw.modes = wpa_drv_get_hw_feature_data(
+		wpa_s, &wpa_s->hw.num_modes, &wpa_s->hw.flags, &dfs_domain,
+		wpa_s->device_country, sizeof(wpa_s->device_country));
 	wpa_s->hw_dfs_domain = dfs_domain;
+	if (!wpa_s->device_country_set &&
+	    wpa_s->device_country[0] && wpa_s->device_country[1]) {
+		wpa_s->device_country_set = true;
+		wpa_printf(MSG_DEBUG,
+			   "Device country code set to '%s' from hw feature data at init",
+			   wpa_s->device_country);
+	}
 	if (wpa_s->hw.modes) {
 		u16 i;
 
