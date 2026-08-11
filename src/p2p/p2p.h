@@ -2113,6 +2113,13 @@ struct p2p_group_config {
 	 * @idle: Whether the group is idle (no associated stations)
 	 */
 	void (*idle_update)(void *ctx, int idle);
+
+	/**
+	 * get_oper_chan_width - Query GO BSS operating channel width
+	 * @ctx: Callback context from cb_ctx
+	 * Returns: Operating channel width of the BSS
+	 */
+	enum chan_width (*get_oper_chan_width)(void *ctx);
 };
 
 /**
