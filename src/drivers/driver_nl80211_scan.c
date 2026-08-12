@@ -442,9 +442,11 @@ int wpa_driver_nl80211_scan(struct i802_bss *bss,
 				goto fail;
 
 			drv->ap_scan_as_station = drv->nlmode;
-			if (wpa_driver_nl80211_set_mode(
-				    bss, NL80211_IFTYPE_STATION) ||
-			    wpa_driver_nl80211_scan(bss, params)) {
+			ret = wpa_driver_nl80211_set_mode(
+				bss, NL80211_IFTYPE_STATION);
+			if (!ret)
+				ret = wpa_driver_nl80211_scan(bss, params);
+			if (ret) {
 				nl80211_restore_ap_mode(bss);
 				goto fail;
 			}
