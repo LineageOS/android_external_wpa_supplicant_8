@@ -187,10 +187,6 @@ void SupplicantWifiRttController::setCurrentCmdId(int cmdId)
 std::pair<RttCapabilities, ndk::ScopedAStatus>
 SupplicantWifiRttController::getCapabilitiesInternal()
 {
-	if (wpa_global_->pr == nullptr || wpa_global_->pr->cfg == nullptr) {
-		return {RttCapabilities(), ndk::ScopedAStatus::ok()};
-	}
-
 	struct wpa_supplicant* wpa_s = retrieveIfacePtr();
 	if (wpa_s == nullptr) {
 		wpa_printf(MSG_ERROR, "Failed to retrieve wpa_supplicant interface for %s",
@@ -205,57 +201,64 @@ SupplicantWifiRttController::getCapabilitiesInternal()
 	}
 
 	RttCapabilities capabilities;
-	capabilities.prDeviceInfo.emplace();
-	capabilities.prDeviceInfo->protocolInfo.emplace();
-	capabilities.prDeviceInfo->maxNumContinuousRangingSeekerSessions =
-		kMaxNumContinuousRangingSeekerSessions;
-	capabilities.prDeviceInfo->maxNumContinuousRangingAdvertiserSessions =
-		kMaxNumContinuousRangingAdvertiserSessions;
-	capabilities.prDeviceInfo->minAllowedRangingIntervalEdcaMs =
-		wpa_global_->pr->cfg->edca_min_ranging_interval;
-	capabilities.prDeviceInfo->minAllowedRangingIntervalNtbMs =
-		wpa_global_->pr->cfg->ntb_min_ranging_interval;
-	// MAC randomization is set to true by default, since mac_randomization flag is not advertised
-	// to shim layer. If mac randomizationn on connected STA is not supported, the raning request
-	// will fail at wdev creation.
-	capabilities.prDeviceInfo->isConnectedMacRandomizationSupported = true;
-	capabilities.prDeviceInfo->isConcurrentIStaRStaOperationSupported =
-		wpa_global_->pr->cfg->concurrent_ista_rsta;
-	capabilities.prDeviceInfo->protocolInfo->deviceName =
-		wpa_global_->pr->cfg->dev_name ? wpa_global_->pr->cfg->dev_name : "";
-	capabilities.prDeviceInfo->protocolInfo->isEdcaBasedRangingSupported =
-		wpa_global_->pr->cfg->edca_ista_support || wpa_global_->pr->cfg->edca_rsta_support;
-	capabilities.prDeviceInfo->protocolInfo->isNtbNonSecureLtfRangingSupported =
-		wpa_global_->pr->cfg->ntb_ista_support || wpa_global_->pr->cfg->ntb_rsta_support;
-	capabilities.prDeviceInfo->protocolInfo->isNtbSecureLtfRangingSupported =
-		(wpa_global_->pr->cfg->ntb_ista_support ||
-		wpa_global_->pr->cfg->ntb_rsta_support) && wpa_global_->pr->cfg->secure_he_ltf;
-	capabilities.prDeviceInfo->protocolInfo->isUnauthenticatedPasnModeSupported =
-		wpa_global_->pr->cfg->pasn_type & (PR_PASN_DH19_UNAUTH | PR_PASN_DH20_UNAUTH);
-	capabilities.prDeviceInfo->protocolInfo->isAuthenticatedPasnModeSupported =
-		wpa_global_->pr->cfg->pasn_type & (PR_PASN_DH19_AUTH | PR_PASN_DH20_AUTH);
-	capabilities.prDeviceInfo->protocolInfo->isEdcaBasedIstaRoleSupported =
-		wpa_global_->pr->cfg->edca_ista_support;
-	capabilities.prDeviceInfo->protocolInfo->isEdcaBasedRstaRoleSupported =
-		wpa_global_->pr->cfg->edca_rsta_support;
-	capabilities.prDeviceInfo->protocolInfo->isNtbIstaRoleSupported =
-		wpa_global_->pr->cfg->ntb_ista_support;
-	capabilities.prDeviceInfo->protocolInfo->isNtbRstaRoleSupported =
-		wpa_global_->pr->cfg->ntb_rsta_support;
-	capabilities.prDeviceInfo->protocolInfo->maxSupportedPacketBandwidthEdcaBased =
-		convertBwToRttBw(capa.pd_bandwidths);
-	capabilities.prDeviceInfo->protocolInfo->maxSupportedPacketBandwidthNtb =
-		convertBwToRttBw(capa.pd_bandwidths);
-	capabilities.prDeviceInfo->protocolInfo->maxSupportedPreambleEdcaBased =
-		convertPreambleToRttPreamble(capa.pd_preambles);
-	capabilities.prDeviceInfo->protocolInfo->maxSupportedPreambleNtb =
-		convertPreambleToRttPreamble(capa.pd_preambles);
-	capabilities.prDeviceInfo->protocolInfo->is6GHzSupported =
-		wpa_global_->pr->cfg->support_6ghz;
-	capabilities.prDeviceInfo->protocolInfo->maxNumTxAntennas =
-		wpa_global_->pr->cfg->max_tx_antenna;
-	capabilities.prDeviceInfo->protocolInfo->maxNumRxAntennas =
-		wpa_global_->pr->cfg->max_rx_antenna;
+	// TODO(b/545905331): check `wpa_s->conf->nan_ranging_supported` for
+	// aware request based ranging capability, and assign AWARE_RANGING to
+	// supportedRangingTypes.
+	if (wpa_global_->pr != nullptr && wpa_global_->pr->cfg != nullptr) {
+		capabilities.supportedRangingTypes |=
+			RttCapabilities::SupportedRangingTypeMask::PROXIMITY_RANGING;
+		capabilities.prDeviceInfo.emplace();
+		capabilities.prDeviceInfo->protocolInfo.emplace();
+		capabilities.prDeviceInfo->maxNumContinuousRangingSeekerSessions =
+			kMaxNumContinuousRangingSeekerSessions;
+		capabilities.prDeviceInfo->maxNumContinuousRangingAdvertiserSessions =
+			kMaxNumContinuousRangingAdvertiserSessions;
+		capabilities.prDeviceInfo->minAllowedRangingIntervalEdcaMs =
+			wpa_global_->pr->cfg->edca_min_ranging_interval;
+		capabilities.prDeviceInfo->minAllowedRangingIntervalNtbMs =
+			wpa_global_->pr->cfg->ntb_min_ranging_interval;
+		// MAC randomization is set to true by default, since mac_randomization flag is not advertised
+		// to shim layer. If mac randomizationn on connected STA is not supported, the raning request
+		// will fail at wdev creation.
+		capabilities.prDeviceInfo->isConnectedMacRandomizationSupported = true;
+		capabilities.prDeviceInfo->isConcurrentIStaRStaOperationSupported =
+			wpa_global_->pr->cfg->concurrent_ista_rsta;
+		capabilities.prDeviceInfo->protocolInfo->deviceName =
+			wpa_global_->pr->cfg->dev_name ? wpa_global_->pr->cfg->dev_name : "";
+		capabilities.prDeviceInfo->protocolInfo->isEdcaBasedRangingSupported =
+			wpa_global_->pr->cfg->edca_ista_support || wpa_global_->pr->cfg->edca_rsta_support;
+		capabilities.prDeviceInfo->protocolInfo->isNtbNonSecureLtfRangingSupported =
+			wpa_global_->pr->cfg->ntb_ista_support || wpa_global_->pr->cfg->ntb_rsta_support;
+		capabilities.prDeviceInfo->protocolInfo->isNtbSecureLtfRangingSupported =
+			(wpa_global_->pr->cfg->ntb_ista_support ||
+			wpa_global_->pr->cfg->ntb_rsta_support) && wpa_global_->pr->cfg->secure_he_ltf;
+		capabilities.prDeviceInfo->protocolInfo->isUnauthenticatedPasnModeSupported =
+			wpa_global_->pr->cfg->pasn_type & (PR_PASN_DH19_UNAUTH | PR_PASN_DH20_UNAUTH);
+		capabilities.prDeviceInfo->protocolInfo->isAuthenticatedPasnModeSupported =
+			wpa_global_->pr->cfg->pasn_type & (PR_PASN_DH19_AUTH | PR_PASN_DH20_AUTH);
+		capabilities.prDeviceInfo->protocolInfo->isEdcaBasedIstaRoleSupported =
+			wpa_global_->pr->cfg->edca_ista_support;
+		capabilities.prDeviceInfo->protocolInfo->isEdcaBasedRstaRoleSupported =
+			wpa_global_->pr->cfg->edca_rsta_support;
+		capabilities.prDeviceInfo->protocolInfo->isNtbIstaRoleSupported =
+			wpa_global_->pr->cfg->ntb_ista_support;
+		capabilities.prDeviceInfo->protocolInfo->isNtbRstaRoleSupported =
+			wpa_global_->pr->cfg->ntb_rsta_support;
+		capabilities.prDeviceInfo->protocolInfo->maxSupportedPacketBandwidthEdcaBased =
+			convertBwToRttBw(capa.pd_bandwidths);
+		capabilities.prDeviceInfo->protocolInfo->maxSupportedPacketBandwidthNtb =
+			convertBwToRttBw(capa.pd_bandwidths);
+		capabilities.prDeviceInfo->protocolInfo->maxSupportedPreambleEdcaBased =
+			convertPreambleToRttPreamble(capa.pd_preambles);
+		capabilities.prDeviceInfo->protocolInfo->maxSupportedPreambleNtb =
+			convertPreambleToRttPreamble(capa.pd_preambles);
+		capabilities.prDeviceInfo->protocolInfo->is6GHzSupported =
+			wpa_global_->pr->cfg->support_6ghz;
+		capabilities.prDeviceInfo->protocolInfo->maxNumTxAntennas =
+			wpa_global_->pr->cfg->max_tx_antenna;
+		capabilities.prDeviceInfo->protocolInfo->maxNumRxAntennas =
+			wpa_global_->pr->cfg->max_rx_antenna;
+	}
 	return {capabilities, ndk::ScopedAStatus::ok()};
 }
 
