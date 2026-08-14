@@ -1461,9 +1461,6 @@ cc_defaults {
         "src/p2p/p2p_pd.c",
         "src/p2p/p2p_sd.c",
         "src/p2p/p2p_utils.c",
-        "src/pasn/pasn_initiator.c",
-        "src/pasn/pasn_responder.c",
-        "src/pasn/pasn_common.c",
         "src/rsn_supp/pmksa_cache.c",
         "src/rsn_supp/preauth.c",
         "src/rsn_supp/tdls.c",
@@ -1617,6 +1614,13 @@ wpa_supplicant_cc_binary {
 
 wpa_supplicant_cc_binary {
     name: "wpa_supplicant_mainline",
+    optimize_for_size: true,
+    lto: {
+        thin: true,
+    },
+    ldflags: [
+        "-Wl,--icf=safe",
+    ],
     static_libs: [
         "libkeystore-engine",
         "libwpa_aidl_mainline",
@@ -1816,6 +1820,10 @@ cc_library_static {
 
 cc_defaults {
     name: "libwpa_aidl_mainline_defaults",
+    optimize_for_size: true,
+    lto: {
+        thin: true,
+    },
     cppflags: [
         "-DMAINLINE_SUPPLICANT",
         "-Wall",
