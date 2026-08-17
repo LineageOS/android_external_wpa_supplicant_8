@@ -496,6 +496,45 @@ enum chan_width {
 	CHAN_WIDTH_UNKNOWN
 };
 
+/**
+ * chan_width_to_mhz - Convert enum chan_width to bandwidth in MHz
+ * @width: Channel width enum value
+ * Returns: Bandwidth in MHz, or 0 for unknown/non-comparable widths
+ *
+ * Note: enum chan_width is NOT numerically ordered by bandwidth (60 GHz EDMG
+ * values 2160/4320/6480/8640 MHz were inserted before 320 MHz), so direct
+ * integer comparison of enum values must not be used to compare bandwidths.
+ * Use this function whenever bandwidth magnitude comparisons are needed.
+ */
+static inline unsigned int chan_width_to_mhz(enum chan_width width)
+{
+	switch (width) {
+	case CHAN_WIDTH_20_NOHT:
+	case CHAN_WIDTH_20:
+		return 20;
+	case CHAN_WIDTH_40:
+		return 40;
+	case CHAN_WIDTH_80:
+	case CHAN_WIDTH_80P80:
+		return 80;
+	case CHAN_WIDTH_160:
+		return 160;
+	case CHAN_WIDTH_320:
+		return 320;
+	case CHAN_WIDTH_2160:
+		return 2160;
+	case CHAN_WIDTH_4320:
+		return 4320;
+	case CHAN_WIDTH_6480:
+		return 6480;
+	case CHAN_WIDTH_8640:
+		return 8640;
+	case CHAN_WIDTH_UNKNOWN:
+	default:
+		return 0;
+	}
+}
+
 /* VHT/EDMG/etc. channel widths
  * Note: The first four values are used in hostapd.conf and as such, must
  * maintain their defined values. Other values are used internally. */

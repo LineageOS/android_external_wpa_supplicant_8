@@ -8643,13 +8643,29 @@ static void wpas_p2p_idle_update(void *ctx, int idle)
  * to distinguish between HT40 (40 MHz) and HT20 (20 MHz), following the
  * established pattern in hostapd/aidl/hostapd.cpp.
  */
+
+
+/*
+ * Query the GO BSS operating channel width.
+ * Maps hostapd's enum oper_chan_width to supplicant's enum chan_width.
+ *
+ * For CONF_OPER_CHWIDTH_USE_HT (802.11n HT mode), the actual channel width
+ * (HT40 vs HT20) is determined by secondary_channel != 0 rather than
+ * oper_chan_width itself.  When ieee80211n is not set at all (legacy non-HT
+ * BSS), CHAN_WIDTH_20_NOHT is returned to accurately reflect the absence of
+ * HT.  This distinction matters for the capping comparison in
+ * p2p_group_notif_assoc(): chan_width_to_mhz(CHAN_WIDTH_20_NOHT) == 20 MHz,
+ * so the cap still works correctly, and the returned value faithfully
+ * represents the BSS mode.
+ * Pattern adapted from hostapd/aidl/hostapd.cpp.
+ */
 static enum chan_width wpas_p2p_get_oper_chan_width(void *ctx)
 {
 	struct wpa_supplicant *wpa_s = ctx;
 	enum oper_chan_width oper_width;
 
 	if (!wpa_s || !wpa_s->ap_iface || !wpa_s->ap_iface->bss ||
-	    !wpa_s->ap_iface->num_bss || !wpa_s->ap_iface->bss[0])
+	    !wpa_s->ap_iface->bss[0])
 		return CHAN_WIDTH_20;
 
 	oper_width = hostapd_get_oper_chan_width_of_bss(wpa_s->ap_iface->bss[0]);
@@ -8676,15 +8692,20 @@ static enum chan_width wpas_p2p_get_oper_chan_width(void *ctx)
 	case CONF_OPER_CHWIDTH_USE_HT:
 	default:
 		/*
-		 * For 802.11n HT mode, channel width (HT40 vs HT20) is determined
-		 * by secondary_channel != 0 rather than oper_chan_width.
-		 * Pattern adapted from hostapd/aidl/hostapd.cpp.
+		 * For 802.11n HT mode, channel width (HT40 vs HT20) is
+		 * determined by secondary_channel != 0 rather than
+		 * oper_chan_width.  When ieee80211n is not set (legacy non-HT
+		 * BSS), return CHAN_WIDTH_20_NOHT to accurately reflect the
+		 * absence of HT, consistent with how hostapd/aidl/hostapd.cpp
+		 * returns BANDWIDTH_20_NOHT for the same condition.
 		 */
 		if (wpa_s->ap_iface->conf &&
-		    wpa_s->ap_iface->conf->ieee80211n &&
-		    wpa_s->ap_iface->conf->secondary_channel != 0)
-			return CHAN_WIDTH_40;
-		return CHAN_WIDTH_20;
+		    wpa_s->ap_iface->conf->ieee80211n) {
+			if (wpa_s->ap_iface->conf->secondary_channel != 0)
+				return CHAN_WIDTH_40;
+			return CHAN_WIDTH_20;
+		}
+		return CHAN_WIDTH_20_NOHT;
 	}
 }
 
