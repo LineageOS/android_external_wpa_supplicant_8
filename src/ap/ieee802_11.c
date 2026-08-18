@@ -152,7 +152,8 @@ static size_t hostapd_supp_rates(struct hostapd_data *hapd, u8 *buf)
 #endif /* CONFIG_IEEE80211AX */
 
 #ifdef CONFIG_IEEE80211BE
-	if (hapd->iconf->ieee80211be && hapd->iconf->require_eht)
+	if (hapd->iconf->ieee80211be && !hapd->conf->disable_11be &&
+	    (hapd->iconf->require_eht || hapd->conf->bss_require_eht))
 		*pos++ = 0x80 | BSS_MEMBERSHIP_SELECTOR_EHT_PHY;
 #endif /* CONFIG_IEEE80211BE */
 
@@ -3908,8 +3909,11 @@ static void hapd_initialize_pasn(struct hostapd_data *hapd,
 		pasn_set_own_mld_addr(pasn, hapd->mld->mld_addr);
 #endif /* CONFIG_IEEE80211BE && CONFIG_ENC_ASSOC */
 	pasn_set_peer_addr(pasn, sta->addr);
-	pasn_set_wpa_key_mgmt(pasn, hapd->conf->wpa_key_mgmt);
-	pasn_set_rsn_pairwise(pasn, hapd->conf->rsn_pairwise);
+	pasn_set_wpa_key_mgmt(pasn, hapd->conf->wpa_key_mgmt |
+			      hapd->conf->rsn_override_key_mgmt |
+			      hapd->conf->rsn_override_key_mgmt_2);
+	pasn_set_rsn_pairwise(pasn, hapd->conf->rsn_pairwise |
+			      hapd->conf->rsn_override_pairwise);
 	pasn_set_mfp(pasn, hapd->conf->ieee80211w);
 	os_free(pasn->pasn_groups);
 	pasn->pasn_groups = int_array_dup(hapd->conf->pasn_groups);
@@ -4340,7 +4344,9 @@ static void handle_auth(struct hostapd_data *hapd,
 #endif /* CONFIG_PASN */
 #ifdef CONFIG_ENC_ASSOC
 	      (hapd->conf->wpa &&
-	       (hapd->conf->wpa_key_mgmt & WPA_KEY_MGMT_EPPKE) &&
+	       ((hapd->conf->wpa_key_mgmt |
+		 hapd->conf->rsn_override_key_mgmt |
+		 hapd->conf->rsn_override_key_mgmt_2) & WPA_KEY_MGMT_EPPKE) &&
 	       hapd->conf->assoc_frame_encryption &&
 	       auth_alg == WLAN_AUTH_EPPKE) ||
 #endif /* CONFIG_ENC_ASSOC */
@@ -4580,10 +4586,10 @@ static void handle_auth(struct hostapd_data *hapd,
 		     !ap_sta_is_authorized(sta)) && sta->wpa_sm) {
 			struct wpa_state_machine *sm = sta->wpa_sm;
 
+			clear_wpa_sm_for_each_partner_link(hapd, sta);
 			clear_wpa_sm_for_all_sta(hapd, sm);
 			wpa_auth_sta_deinit(sm);
 			sta->wpa_sm = NULL;
-			clear_wpa_sm_for_each_partner_link(hapd, sta);
 		}
 	}
 #endif /* CONFIG_IEEE80211BE */
@@ -5533,7 +5539,8 @@ static int __check_assoc_ies(struct hostapd_data *hapd, struct sta_info *sta,
 		if (resp != WLAN_STATUS_SUCCESS)
 			goto out;
 
-		if (hapd->iconf->require_eht && !(sta->flags & WLAN_STA_EHT)) {
+		if ((hapd->iconf->require_eht || hapd->conf->bss_require_eht) &&
+		    !(sta->flags & WLAN_STA_EHT)) {
 			hostapd_logger(hapd, sta->addr, HOSTAPD_MODULE_IEEE80211,
 				       HOSTAPD_LEVEL_INFO, "Station does not support "
 				       "mandatory EHT PHY - reject association");
@@ -5917,11 +5924,17 @@ skip_pmkid_update:
 		    sta->sae && !sta->sae->h2e &&
 		    ieee802_11_rsnx_capab_len(elems->rsnxe, elems->rsnxe_len,
 					      WLAN_RSNX_CAPAB_SAE_H2E)) {
-			wpa_printf(MSG_INFO, "SAE: " MACSTR
-				   " indicates support for SAE H2E, but did not use it",
-				   MAC2STR(sta->addr));
-			resp = WLAN_STATUS_UNSPECIFIED_FAILURE;
-			goto out;
+			if (hapd->conf->sae_accept_h2e_without_use) {
+				wpa_printf(MSG_INFO, "SAE: " MACSTR
+					   " indicates support for SAE H2E, but did not use it - accepting due to sae_accept_h2e_without_use",
+					   MAC2STR(sta->addr));
+			} else {
+				wpa_printf(MSG_INFO, "SAE: " MACSTR
+					   " indicates support for SAE H2E, but did not use it",
+					   MAC2STR(sta->addr));
+				resp = WLAN_STATUS_UNSPECIFIED_FAILURE;
+				goto out;
+			}
 		}
 #endif /* CONFIG_SAE */
 
@@ -6135,6 +6148,7 @@ out:
 		struct wpa_state_machine *sm = sta->wpa_sm;
 
 #ifdef CONFIG_IEEE80211BE
+		clear_wpa_sm_for_each_partner_link(hapd, sta);
 		clear_wpa_sm_for_all_sta(hapd, sm);
 #endif /* CONFIG_IEEE80211BE */
 
@@ -6185,6 +6199,8 @@ void ieee80211_ml_build_assoc_resp(struct hostapd_data *hapd,
 				   struct mld_link_info *link,
 				   struct sta_info *sta)
 {
+	struct hostapd_data *assoc_hapd;
+	struct sta_info *assoc_sta;
 	u8 buf[EHT_ML_MAX_STA_PROF_LEN];
 	u8 *p = buf;
 	size_t buflen = sizeof(buf);
@@ -6225,6 +6241,68 @@ void ieee80211_ml_build_assoc_resp(struct hostapd_data *hapd,
 	}
 
 	p = hostapd_eid_ext_capab(hapd, p, false);
+
+
+	assoc_sta = hostapd_ml_get_assoc_sta(hapd, sta, &assoc_hapd);
+	if (assoc_sta && hapd != assoc_hapd) {
+		const u8 *rsnxe, *assoc_rsnxe;
+#ifdef CONFIG_ENC_ASSOC
+		const u8 *rsne, *assoc_rsne;
+#endif /* CONFIG_ENC_ASSOC */
+		u8 ie_count = 0, non_inherit_ie[2];
+
+		rsnxe = hostapd_wpa_ie(hapd, WLAN_EID_RSNX);
+		assoc_rsnxe = hostapd_wpa_ie(assoc_hapd, WLAN_EID_RSNX);
+#ifdef CONFIG_ENC_ASSOC
+		rsne = hostapd_wpa_ie(hapd, WLAN_EID_RSN);
+		assoc_rsne = hostapd_wpa_ie(assoc_hapd, WLAN_EID_RSN);
+#endif /* CONFIG_ENC_ASSOC */
+
+		if (assoc_hapd->conf->rsn_override_omit_rsnxe)
+			goto omit_rsnxe;
+
+		if (assoc_rsnxe && !rsnxe)
+			non_inherit_ie[ie_count++] = WLAN_EID_RSNX;
+
+		if ((!assoc_rsnxe && rsnxe) ||
+		    (rsnxe && assoc_rsnxe &&
+		     (rsnxe[1] != assoc_rsnxe[1] ||
+		      os_memcmp(rsnxe, assoc_rsnxe, 2 + rsnxe[1]) != 0))) {
+			size_t rsnx_ie_len;
+
+			rsnx_ie_len = 2 + rsnxe[1];
+			if ((size_t) (buf + buflen - p) >= rsnx_ie_len) {
+				os_memcpy(p, rsnxe, rsnx_ie_len);
+				p += rsnx_ie_len;
+			}
+		}
+omit_rsnxe:
+#ifdef CONFIG_ENC_ASSOC
+		if (ap_sta_is_epp(sta) &&
+		    wpa_auth_ap_sta_support_assoc_enc(sta->wpa_sm)) {
+			if ((rsne && assoc_rsne &&
+			     (rsne[1] != assoc_rsne[1] ||
+			      os_memcmp(rsne, assoc_rsne, 2 + rsne[1]) != 0))) {
+				size_t rsn_ie_len;
+
+				rsn_ie_len = 2 + rsne[1];
+				if ((size_t) (buf + buflen - p) >= rsn_ie_len) {
+					os_memcpy(p, rsne, rsn_ie_len);
+					p += rsn_ie_len;
+				}
+			}
+		}
+#endif /* CONFIG_ENC_ASSOC */
+		if (ie_count) {
+			*p++ = WLAN_EID_EXTENSION;
+			*p++ = 2 + ie_count + 1;
+			*p++ = WLAN_EID_EXT_NON_INHERITANCE;
+			*p++ = ie_count;
+			os_memcpy(p, non_inherit_ie, ie_count);
+			p += ie_count;
+			*p++ = 0; /* No Element ID Extension List */
+		}
+	}
 
 #ifdef CONFIG_IEEE80211BN
 	if (hostapd_is_uhr_enabled(hapd)) {
@@ -9247,42 +9325,59 @@ u8 * hostapd_eid_txpower_envelope(struct hostapd_data *hapd, u8 *eid)
 	 */
 	if (is_6ghz_op_class(iconf->op_class)) {
 		enum max_tx_pwr_interpretation tx_pwr_intrpn;
+		int err;
+		int max_eirp_psd = REG_PSD_MAX_TXPOWER_FOR_DEFAULT_CLIENT * 2;
+		int max_eirp_power = iconf->reg_def_cli_eirp;
 
 		/* Same Maximum Transmit Power for all 20 MHz bands */
 		tx_pwr_count = 0;
 		tx_pwr_intrpn = REGULATORY_CLIENT_EIRP_PSD;
 
 		/* Default Transmit Power Envelope for Global Operating Class */
-		if (hapd->iconf->reg_def_cli_eirp_psd != -1)
-			tx_pwr = hapd->iconf->reg_def_cli_eirp_psd;
-		else
-			tx_pwr = REG_PSD_MAX_TXPOWER_FOR_DEFAULT_CLIENT * 2;
+		err = hostap_afc_get_chan_max_eirp_power(iface, true,
+							 &max_eirp_psd);
+		if (err < 0) {
+			if (hapd->iconf->reg_def_cli_eirp_psd != -1)
+				max_eirp_psd =
+					hapd->iconf->reg_def_cli_eirp_psd;
+			else
+				max_eirp_psd =
+					REG_PSD_MAX_TXPOWER_FOR_DEFAULT_CLIENT * 2;
+		}
 
 		eid = hostapd_add_tpe_info(eid, tx_pwr_count, tx_pwr_intrpn,
-					   REG_DEFAULT_CLIENT, tx_pwr);
+					   REG_DEFAULT_CLIENT, max_eirp_psd);
 
 		/* Indoor Access Point must include an additional TPE for
 		 * subordinate devices */
 		if (he_reg_is_indoor(iconf->he_6ghz_reg_pwr_type)) {
-			/* TODO: Extract PSD limits from channel data */
-			if (hapd->iconf->reg_sub_cli_eirp_psd != -1)
-				tx_pwr = hapd->iconf->reg_sub_cli_eirp_psd;
-			else
-				tx_pwr = REG_PSD_MAX_TXPOWER_FOR_SUBORDINATE_CLIENT * 2;
+			if (err < 0) {
+				/* non-AFC connection */
+				if (hapd->iconf->reg_sub_cli_eirp_psd != -1)
+					max_eirp_psd =
+						hapd->iconf->reg_sub_cli_eirp_psd;
+				else
+					max_eirp_psd =
+						REG_PSD_MAX_TXPOWER_FOR_SUBORDINATE_CLIENT * 2;
+			}
 			eid = hostapd_add_tpe_info(eid, tx_pwr_count,
 						   tx_pwr_intrpn,
 						   REG_SUBORDINATE_CLIENT,
-						   tx_pwr);
+						   max_eirp_psd);
 		}
 
-		if (iconf->reg_def_cli_eirp != -1 &&
-		    he_reg_is_sp(iconf->he_6ghz_reg_pwr_type))
-			eid = hostapd_add_tpe_info(
-				eid, tx_pwr_count, REGULATORY_CLIENT_EIRP,
-				REG_DEFAULT_CLIENT,
-				hapd->iconf->reg_def_cli_eirp);
+		if (hostap_afc_get_chan_max_eirp_power(iface, false,
+						       &max_eirp_power)) {
+			max_eirp_power = iconf->reg_def_cli_eirp;
+			if (max_eirp_power == -1 ||
+			    !he_reg_is_sp(iconf->he_6ghz_reg_pwr_type))
+				return eid;
+		}
 
-		return eid;
+		return hostapd_add_tpe_info(eid, tx_pwr_count,
+					    REGULATORY_CLIENT_EIRP,
+					    REG_DEFAULT_CLIENT,
+					    max_eirp_power);
 	}
 #endif /* CONFIG_IEEE80211AX */
 
@@ -9682,6 +9777,9 @@ static bool hostapd_rnr_get_bss_info(struct hostapd_data *hapd,
 	struct hostapd_data *bss;
 	bool ap_mld = false;
 	u8 tmp_match_idx = 255;
+	enum oper_chan_width bss_chwidth;
+	int secondary_channel;
+	u8 seg0, seg1;
 
 	if (!hapd->iface || i >= hapd->iface->num_bss || !op_class || !channel)
 		return false;
@@ -9706,10 +9804,16 @@ static bool hostapd_rnr_get_bss_info(struct hostapd_data *hapd,
 			     mld_update, reporting_hapd, bss, match_idx))
 		return false;
 
+	hostapd_get_oper_chan_info_of_bss(bss, &bss_chwidth, &seg0, &seg1);
+	secondary_channel = bss->iconf->secondary_channel;
+
+	if (seg0 == bss->iconf->channel &&
+	    bss_chwidth == CONF_OPER_CHWIDTH_USE_HT)
+		secondary_channel = 0;
+
 	if (ieee80211_freq_to_channel_ext(
 		    bss->iface->freq,
-		    bss->iconf->secondary_channel,
-		    hostapd_get_oper_chan_width_of_bss(bss),
+		    secondary_channel, bss_chwidth,
 		    op_class, channel) == NUM_HOSTAPD_MODES)
 		return false;
 
