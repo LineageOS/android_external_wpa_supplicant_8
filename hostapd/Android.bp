@@ -52,7 +52,7 @@ cc_defaults {
     defaults: ["hostapd_cflags_defaults"],
     srcs: [":hostapd_srcs"],
     shared_libs: [
-        "android.hardware.wifi.hostapd-V3-ndk",
+        "android.hardware.wifi.hostapd-V4-ndk",
         "libbase",
         "libutils",
         "libbinder_ndk",
@@ -708,7 +708,7 @@ hostapd_cc_binary {
         "libcrypto",
         "libssl",
         "libnl",
-        "android.hardware.wifi.hostapd-V3-ndk",
+        "android.hardware.wifi.hostapd-V4-ndk",
         "android.hardware.wifi.common-V2-ndk",
         "libbase",
         "libutils",
@@ -738,7 +738,7 @@ cc_library_static {
         "src/common/ieee802_11_common.c",
     ],
     shared_libs: [
-        "android.hardware.wifi.hostapd-V3-ndk",
+        "android.hardware.wifi.hostapd-V4-ndk",
         "android.hardware.wifi.common-V2-ndk",
         "libbinder_ndk",
         "libbase",
