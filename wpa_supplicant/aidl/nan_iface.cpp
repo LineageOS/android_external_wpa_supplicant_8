@@ -378,6 +378,7 @@ bool NanIface::isValid()
 			return;
 		}
 
+		// TODO(b/545905331): Propogates Aware Ranging capabilities
 		aidl_caps.maxPublishes = kNanIfaceCapMaxPublishSessions;
 		aidl_caps.maxSubscribes = kNanIfaceCapMaxSubscribeSessions;
 		aidl_caps.maxServiceNameLen = kNanMaxServiceNameLen;
