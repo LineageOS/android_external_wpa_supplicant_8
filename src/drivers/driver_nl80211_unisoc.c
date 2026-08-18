@@ -218,7 +218,9 @@ static int wpa_driver_nl80211_driver_cmd_unisoc(void *priv, char *cmd, char *buf
 			wpa_printf(MSG_ERROR, "%s: failed to issue private command: %s, errno : %s", __func__,
 				cmd, strerror(errno));
 		} else {
+			ret = strlen(buf);
 			wpa_driver_notify_country_change(drv->ctx, cmd);
+			wpa_printf(MSG_DEBUG, "%s %s len = %d", __func__, buf, ret);
 		}
 	}
 	return ret;
@@ -572,6 +574,36 @@ int nl80211_unisoc_set_td_policy(void *priv, u32 td_policy)
 	if (ret) {
 		wpa_printf(MSG_DEBUG, "nl80211: Transition Disable setting failed: ret=%d (%s)",
 			ret, strerror(-ret));
+	}
+
+	return ret;
+}
+
+
+int nl80211_unisoc_key_mgmt_set_key(struct wpa_driver_nl80211_data *drv,
+				      const u8 *key, size_t key_len)
+{
+	struct nl_msg *msg;
+	int ret;
+
+	if (!drv || !key || key_len == 0 || key_len > PMK_LEN_MAX)
+		return -EINVAL;
+
+	msg = nl80211_drv_msg(drv, 0, NL80211_CMD_VENDOR);
+	if (!msg)
+		return -1;
+	if (nla_put_u32(msg, NL80211_ATTR_VENDOR_ID, OUI_UNISOC) ||
+	    nla_put_u32(msg, NL80211_ATTR_VENDOR_SUBCMD,
+			UNISOC_NL80211_VENDOR_SUBCMD_KEY_MGMT_SET_KEY) ||
+	    nla_put(msg, NL80211_ATTR_VENDOR_DATA, key_len, key)) {
+		nl80211_nlmsg_clear(msg);
+		nlmsg_free(msg);
+		return -1;
+	}
+	ret = send_and_recv_cmd(drv, msg);
+	if (ret) {
+		wpa_printf(MSG_DEBUG, "nl80211: Key management set key failed: ret=%d (%s)",
+			   ret, strerror(-ret));
 	}
 
 	return ret;
