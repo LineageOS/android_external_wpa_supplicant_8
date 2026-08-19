@@ -20,6 +20,9 @@
 #include "common/brcm_vendor.h"
 #include "common/unisoc_vendor.h"
 #include "driver_nl80211.h"
+#ifdef CONFIG_DRIVER_NL80211_UNISOC
+#include "driver_nl80211_unisoc.h"
+#endif /* CONFIG_DRIVER_NL80211_UNISOC */
 
 static int protocol_feature_handler(struct nl_msg *msg, void *arg)
 {
@@ -1560,11 +1563,13 @@ static int wiphy_info_handler(struct nl_msg *msg, void *arg)
 				switch (vinfo->subcmd) {
 				case UNISOC_NL80211_VENDOR_SUBCMD_DO_ACS:
 					drv->capa.flags |= WPA_DRIVER_FLAGS_ACS_OFFLOAD;
-					drv->capa.flags |= WPA_DRIVER_FLAGS_SUPPORT_HW_MODE_ANY;
 					drv->unisoc_do_acs = 1;
 					break;
 				case UNISOC_NL80211_VENDOR_SUBCMD_GET_PREFERRED_FREQ_LIST:
 					drv->get_pref_freq_list = 1;
+					break;
+				case UNISOC_NL80211_VENDOR_SUBCMD_GET_FEATURES:
+					drv->get_features_vendor_cmd_avail = 1;
 					break;
 				default:
 					break;
@@ -2139,6 +2144,11 @@ int wpa_driver_nl80211_capa(struct wpa_driver_nl80211_data *drv)
 			drv->capa.flags &= ~WPA_DRIVER_FLAGS_OFFCHANNEL_SIMULTANEOUS;
 	}
 #endif /* CONFIG_DRIVER_NL80211_QCA */
+
+#ifdef CONFIG_DRIVER_NL80211_UNISOC
+	if (drv->chip_vendor_id == OUI_UNISOC)
+		nl80211_unisoc_get_features(drv);
+#endif /* CONFIG_DRIVER_NL80211_UNISOC */
 
 	wpa_printf(MSG_DEBUG,
 		   "nl80211: key_mgmt=0x%x enc=0x%x auth=0x%x flags=0x%llx flags2=0x%llx rrm_flags=0x%x probe_resp_offloads=0x%x max_stations=%u max_remain_on_chan=%u max_scan_ssids=%d",

@@ -33,6 +33,7 @@
 #include "common/gas_server.h"
 #include "common/dpp.h"
 #include "common/ptksa_cache.h"
+#include "common/brcm_vendor.h"
 #include "crypto/random.h"
 #include "bssid_ignore.h"
 #include "wpas_glue.h"
@@ -4232,7 +4233,8 @@ no_pfs:
 		p += len;
 	}
 #endif /* CONFIG_SME */
-#if defined(CONFIG_DRIVER_NL80211_BRCM) || defined(CONFIG_DRIVER_NL80211_SYNA)
+#if defined(CONFIG_DRIVER_NL80211_BRCM) || defined(CONFIG_DRIVER_NL80211_SYNA) \
+	|| defined(CONFIG_DRIVER_NL80211_UNISOC)
 	if (((wpa_s->key_mgmt == WPA_KEY_MGMT_FT_PSK) ||
 		(wpa_s->key_mgmt == WPA_KEY_MGMT_FT_IEEE8021X) ||
 		(wpa_s->key_mgmt == WPA_KEY_MGMT_FT_SAE) ||
@@ -4242,7 +4244,7 @@ no_pfs:
 		wpa_s->assoc_freq = data->assoc_info.freq;
 		return 0;
 	}
-#endif /* CONFIG_DRIVER_NL80211_BRCM || CONFIG_DRIVER_NL80211_SYNA */
+#endif /* CONFIG_DRIVER_NL80211_BRCM || CONFIG_DRIVER_NL80211_SYNA || CONFIG_DRIVER_NL80211_UNISOC */
 
 	/* Process FT when SME is in the driver */
 	if (!(wpa_s->drv_flags & WPA_DRIVER_FLAGS_SME) &&
@@ -4919,9 +4921,10 @@ static int wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
 #if defined(CONFIG_FILS) || defined(CONFIG_MBO)
 	struct wpa_bss *bss;
 #endif /* CONFIG_FILS || CONFIG_MBO */
-#if defined(CONFIG_DRIVER_NL80211_BRCM) || defined(CONFIG_DRIVER_NL80211_SYNA)
+#if defined(CONFIG_DRIVER_NL80211_BRCM) || defined(CONFIG_DRIVER_NL80211_SYNA) \
+	|| defined(CONFIG_DRIVER_NL80211_UNISOC)
 	struct wpa_ie_data ie;
-#endif /* CONFIG_DRIVER_NL80211_BRCM || CONFIG_DRIVER_NL80211_SYNA */
+#endif /* CONFIG_DRIVER_NL80211_BRCM || CONFIG_DRIVER_NL80211_SYNA || CONFIG_DRIVER_NL80211_UNISOC */
 
 #ifdef CONFIG_AP
 	if (wpa_s->ap_iface) {
@@ -4939,7 +4942,8 @@ static int wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
 	eloop_cancel_timeout(wpas_network_reenabled, wpa_s, NULL);
 	wpa_s->own_reconnect_req = 0;
 
-#if defined(CONFIG_DRIVER_NL80211_BRCM) || defined(CONFIG_DRIVER_NL80211_SYNA)
+#if defined(CONFIG_DRIVER_NL80211_BRCM) || defined(CONFIG_DRIVER_NL80211_SYNA) \
+	|| defined(CONFIG_DRIVER_NL80211_UNISOC)
 	if (!(wpa_sm_parse_own_wpa_ie(wpa_s->wpa, &ie) < 0)) {
 		struct wpa_ft_ies parse;
 		/* Check for FT reassociation is done by the driver */
@@ -4958,9 +4962,9 @@ static int wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
 				wpa_dbg(wpa_s, MSG_DEBUG, "Assume FT reassoc completed by the driver");
 			}
 		}
-#endif  /* CONFIG_IEEE80211R */
+#endif /* CONFIG_IEEE80211R */
 	}
-#endif /* CONFIG_DRIVER_NL80211_BRCM || CONFIG_DRIVER_NL80211_SYNA */
+#endif /* CONFIG_DRIVER_NL80211_BRCM || CONFIG_DRIVER_NL80211_SYNA || CONFIG_DRIVER_NL80211_UNISOC */
 
 	ft_completed = wpa_ft_is_completed(wpa_s->wpa);
 
@@ -5002,7 +5006,8 @@ static int wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
 
 	if (!ft_completed)
 		ft_completed = wpa_eppke_is_completed(wpa_s->wpa);
-#if defined(CONFIG_DRIVER_NL80211_BRCM) || defined(CONFIG_DRIVER_NL80211_SYNA)
+#if defined(CONFIG_DRIVER_NL80211_BRCM) || defined(CONFIG_DRIVER_NL80211_SYNA) \
+	|| defined(CONFIG_DRIVER_NL80211_UNISOC)
 	if (!(wpa_s->drv_flags & WPA_DRIVER_FLAGS_4WAY_HANDSHAKE_PSK)) {
 		/*
 		 * For driver based roaming, insert PSK during
@@ -5018,7 +5023,7 @@ static int wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
 			wpa_sm_install_pmk(wpa_s->wpa);
 		}
 	}
-#endif
+#endif /* CONFIG_DRIVER_NL80211_BRCM || CONFIG_DRIVER_NL80211_SYNA || CONFIG_DRIVER_NL80211_UNISOC */
 
 	if (!ft_completed)
 		ft_completed = wpa_eap_over_auth_frame_is_completed(wpa_s->wpa);
@@ -5217,17 +5222,19 @@ static int wpa_supplicant_event_assoc(struct wpa_supplicant *wpa_s,
 		eapol_sm_notify_portValid(wpa_s->eapol, true);
 	}
 #if defined(CONFIG_DRIVER_NL80211_BRCM) || defined(CONFIG_DRIVER_NL80211_SYNA)
-	if (ft_completed && wpa_key_mgmt_ft(wpa_s->key_mgmt)) {
-		if (wpa_drv_get_bssid(wpa_s, bssid) < 0) {
-			wpa_dbg(wpa_s, MSG_ERROR, "Failed to get BSSID, key_mgmt: 0x%0x",
-				wpa_s->key_mgmt);
-			wpa_supplicant_deauthenticate(
-				wpa_s, WLAN_REASON_DEAUTH_LEAVING);
-			return -1;
+	if (wpas_drv_get_chip_vendor_id(wpa_s) == OUI_BRCM) {
+		if (ft_completed && wpa_key_mgmt_ft(wpa_s->key_mgmt)) {
+			if (wpa_drv_get_bssid(wpa_s, bssid) < 0) {
+				wpa_dbg(wpa_s, MSG_ERROR, "Failed to get BSSID, key_mgmt: 0x%0x",
+						wpa_s->key_mgmt);
+				wpa_supplicant_deauthenticate(
+					wpa_s, WLAN_REASON_DEAUTH_LEAVING);
+				return -1;
+			}
+			os_memcpy(wpa_s->bssid, bssid, ETH_ALEN);
+			wpa_s->assoc_freq = data->assoc_info.freq;
+			wpa_sm_notify_brcm_ft_reassoc(wpa_s->wpa, bssid);
 		}
-		os_memcpy(wpa_s->bssid, bssid, ETH_ALEN);
-		wpa_s->assoc_freq = data->assoc_info.freq;
-		wpa_sm_notify_brcm_ft_reassoc(wpa_s->wpa, bssid);
 	}
 #endif /* CONFIG_DRIVER_NL80211_BRCM || CONFIG_DRIVER_NL80211_SYNA */
 

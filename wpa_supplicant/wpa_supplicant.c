@@ -1872,6 +1872,7 @@ int wpa_supplicant_set_suites(struct wpa_supplicant *wpa_s,
 	const u8 *bss_wpa, *bss_rsn, *bss_rsnx;
 	bool wmm;
 	struct rsn_pmksa_cache_entry *pmksa;
+	int omit_rsnxe = 0;
 
 	if (bss) {
 		bss_wpa = wpa_bss_get_vendor_ie(bss, WPA_IE_VENDOR_TYPE);
@@ -2469,6 +2470,26 @@ int wpa_supplicant_set_suites(struct wpa_supplicant *wpa_s,
 	    !(wpa_s->drv_flags & WPA_DRIVER_FLAGS_SME))
 		wpas_update_allowed_key_mgmt(wpa_s, ssid);
 #endif /* MAINLINE_SUPPLICANT */
+
+	if (wpa_s->wpa_proto == WPA_PROTO_RSN &&
+		wpa_key_mgmt_wpa_psk_no_sae(wpa_s->key_mgmt) &&
+		!wpa_bss_get_rsnxe(wpa_s, bss, ssid, false)) {
+		/* Omit RSNXE for WPA2-PSK connections if AP does not advertise it
+		 * to avoid AP compatibility issues. */
+		omit_rsnxe = 1;
+	} else if (wpa_s->wpa_proto == WPA_PROTO_WPA) {
+		omit_rsnxe = 1;
+	}
+	if (omit_rsnxe) {
+		wpa_s->rsnxe_len = 0;
+		os_memset(wpa_s->rsnxe, 0, 3);
+#ifndef CONFIG_NO_WPA
+		if (wpa_sm_set_assoc_rsnxe(wpa_s->wpa, NULL, 0)) {
+			wpa_msg(wpa_s, MSG_WARNING, "RSN: Failed to clear assoc RSNXE");
+			return -1;
+		}
+#endif /* CONFIG_NO_WPA */
+	}
 
 	return 0;
 }
