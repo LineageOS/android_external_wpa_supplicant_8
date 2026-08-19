@@ -713,6 +713,10 @@ size_t hostapd_eid_eht_basic_ml_len(struct hostapd_data *hapd,
 	if (include_mld_id)
 		len++;
 
+	/* Enhanced Critical Updates Information */
+	if (hostapd_is_uhr_enabled(hapd))
+		len++;
+
 	if (!info)
 		goto out;
 
@@ -737,6 +741,10 @@ size_t hostapd_eid_eht_basic_ml_len(struct hostapd_data *hapd,
 		/* BSS Parameters Change Count (1) for (Re)Association Response
 		 * frames */
 		if (include_bpcc)
+			sta_prof_len++;
+
+		/* Enhanced Critical Updates Information */
+		if (include_bpcc && hostapd_is_uhr_enabled(hapd))
 			sta_prof_len++;
 
 		/* Per-STA Profile Subelement(1), Length (1) */
@@ -840,7 +848,8 @@ static u8 * hostapd_eid_eht_reconf_ml(struct hostapd_data *hapd, u8 *eid)
 }
 
 
-static size_t hostapd_eid_eht_ml_len(struct mld_info *info,
+static size_t hostapd_eid_eht_ml_len(struct hostapd_data *hapd,
+				     struct mld_info *info,
 				     bool include_mld_id, bool include_bpcc)
 {
 	size_t len = 0;
@@ -848,6 +857,10 @@ static size_t hostapd_eid_eht_ml_len(struct mld_info *info,
 	u8 link_id;
 
 	if (include_mld_id)
+		eht_ml_len++;
+
+	/* Enhanced Critical Updates Information (1) in common info */
+	if (hostapd_is_uhr_enabled(hapd))
 		eht_ml_len++;
 
 	for (link_id = 0; info && link_id < ARRAY_SIZE(info->links);
@@ -864,6 +877,11 @@ static size_t hostapd_eid_eht_ml_len(struct mld_info *info,
 		/* BSS Parameters Change Count (1) for (Re)Association Response
 		 * frames */
 		if (include_bpcc)
+			sta_len++;
+
+		/* Enhanced Critical Updates Information (1) in per-STA profile
+		 */
+		if (include_bpcc && hostapd_is_uhr_enabled(hapd))
 			sta_len++;
 
 		/* Element data and (fragmentation) headers */
@@ -914,7 +932,7 @@ size_t hostapd_eid_eht_ml_beacon_len(struct hostapd_data *hapd,
 				     struct mld_info *info,
 				     bool include_mld_id)
 {
-	return hostapd_eid_eht_ml_len(info, include_mld_id, false);
+	return hostapd_eid_eht_ml_len(hapd, info, include_mld_id, false);
 }
 
 
@@ -1296,6 +1314,7 @@ u16 hostapd_process_ml_assoc_req(struct hostapd_data *hapd,
 	int ret = -1;
 	u16 ml_control;
 	const u8 *ml_end;
+	u8 saved_peer_addr[ETH_ALEN];
 
 	mlbuf = ieee802_11_defrag(elems->basic_mle, elems->basic_mle_len, true);
 	if (!mlbuf)
@@ -1401,7 +1420,25 @@ u16 hostapd_process_ml_assoc_req(struct hostapd_data *hapd,
 		goto out;
 	}
 
+	/* Reset all per-link state before parsing the new MLE. A STA may send
+	 * back-to-back Reassociation Request frames with different MLEs (e.g.,
+	 * fewer links or without NSTR). The valid-flag-only reset would leave
+	 * stale fields (nstr_bitmap_len, peer_addr, nstr_bitmap, capability) in
+	 * non-association link slots and leak resp_sta_profile heap
+	 * allocations. Free those allocations and zero all link slots. The
+	 * association link's peer_addr holds the link-specific MAC (set from
+	 * mgmt->sa at auth time, before driver address translation) and must be
+	 * saved and restored.
+	 */
+	os_memcpy(saved_peer_addr, info->links[hapd->mld_link_id].peer_addr,
+		  ETH_ALEN);
+	ap_sta_free_sta_profile(info);
+	os_memset(info->links, 0, sizeof(info->links));
 	info->links[hapd->mld_link_id].valid = 1;
+	os_memcpy(info->links[hapd->mld_link_id].local_addr,
+		  hapd->own_addr, ETH_ALEN);
+	os_memcpy(info->links[hapd->mld_link_id].peer_addr,
+		  saved_peer_addr, ETH_ALEN);
 
 	/* Parse the Link Info field that starts after the end of the variable
 	 * length Common Info field. */
@@ -1554,6 +1591,7 @@ u16 hostapd_process_ml_assoc_req(struct hostapd_data *hapd,
 out:
 	wpabuf_free(mlbuf);
 	if (ret) {
+		ap_sta_free_sta_profile(info);
 		os_memset(info, 0, sizeof(*info));
 		return WLAN_STATUS_UNSPECIFIED_FAILURE;
 	}
@@ -1702,9 +1740,10 @@ void hostapd_link_reconf_resp_tx_status(struct hostapd_data *hapd,
 			if (i == MAX_NUM_MLD_LINKS) {
 				wpa_printf(MSG_INFO,
 					   "MLD: No new assoc STA could be found; disconnect STA");
-				hostapd_notif_disassoc_mld(assoc_hapd, sta,
-							   sta->addr);
-				goto exit;
+				hostapd_notif_disassoc_mld(assoc_hapd,
+							   assoc_sta,
+							   assoc_sta->addr);
+				return;
 			}
 			wpa_printf(MSG_DEBUG, "MLD: New assoc link=%d", i);
 
@@ -1975,7 +2014,7 @@ hostapd_send_link_reconf_resp(struct hostapd_data *hapd,
 		 * once mac80211 is fixed to match the standard (or this comment
 		 * be removed if the standard is modified to match
 		 * implementation). */
-		mle_len = hostapd_eid_eht_ml_len(&mld, false, true);
+		mle_len = hostapd_eid_eht_ml_len(hapd, &mld, false, true);
 		len += mle_len;
 	}
 
@@ -2173,6 +2212,9 @@ hostapd_parse_link_reconf_req_sta_profile(struct hostapd_data *hapd,
 	int ret = -1;
 	u16 status;
 
+	wpa_hexdump(MSG_MSGDUMP, "MLD: Link Reconfig Request subelement",
+		    buf, len);
+
 	if (len < sizeof(*elem) + 2UL)
 		goto out;
 
@@ -2275,6 +2317,7 @@ hostapd_parse_link_reconf_req_sta_profile(struct hostapd_data *hapd,
 	}
 
 	sta_info_len = *sta_info;
+	wpa_hexdump(MSG_MSGDUMP, "MLD: STA Info", sta_info, sta_info_len);
 
 	os_memcpy(sta_addr, sta_info + 1, ETH_ALEN);
 	wpa_printf(MSG_DEBUG, "MLD: Link STA addr=" MACSTR, MAC2STR(sta_addr));
@@ -2350,6 +2393,10 @@ hostapd_parse_link_reconf_req_sta_profile(struct hostapd_data *hapd,
 	ret = 0;
 
 add_to_list:
+	if (sta_info && sta_prof_len)
+		wpa_hexdump(MSG_MSGDUMP, "MLD: STA Profile",
+			    sta_info, sta_prof_len);
+
 	info = os_zalloc(sizeof(struct link_reconf_req_info) + sta_prof_len);
 	if (!info) {
 		wpa_printf(MSG_DEBUG, "MLD: Failed to allocate request info");

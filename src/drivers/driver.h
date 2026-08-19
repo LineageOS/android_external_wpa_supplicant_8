@@ -1463,6 +1463,20 @@ struct wpa_driver_associate_params {
 	 * eppke_supported - Whether EPPKE authentication is supported
 	 */
 	bool eppke_supported;
+
+	/**
+	 * ieee8021x_auth_supported - Whether IEEE 802.1X authentication in
+	 * Authentication frames is supported by wpa_supplicant
+	 */
+	bool ieee8021x_auth_supported;
+
+	/**
+	 * okc_pmkid_in_assoc - wpa_supplicant support for OKC derived PMKID in
+	 * (Re)Association Request frames. When wpa_the supplicant can detect
+	 * and handle a driver-generated OKC PMKID in the (Re)Association
+	 * Request frame.
+	 */
+	bool okc_pmkid_in_assoc;
 };
 
 enum hide_ssid {
@@ -2601,6 +2615,8 @@ struct wpa_driver_capa {
 #define WPA_DRIVER_FLAGS2_PMKSA_PRIVACY		0x0000001000000000ULL
 /** Driver supports MAC address filter for remain-on-channel */
 #define WPA_DRIVER_FLAGS2_ROC_ADDR_FILTER	0x0000002000000000ULL
+/** Driver supports adding OKC derived PMKID in (Re)Association Request frame */
+#define WPA_DRIVER_FLAGS2_OKC_PMKID_IN_ASSOC	0x0000004000000000ULL
 	u64 flags2;
 
 #define FULL_AP_CLIENT_STATE_SUPP(drv_flags) \
@@ -3914,12 +3930,17 @@ struct wpa_driver_ops {
 	 * @num_modes: Variable for returning the number of returned modes
 	 * flags: Variable for returning hardware feature flags
 	 * @dfs: Variable for returning DFS region (HOSTAPD_DFS_REGION_*)
+	 * @alpha2: Buffer for returning the country code (at least 3 bytes),
+	 *	or %NULL if not needed. Set to empty string if not available.
+	 * @alpha2_len: Length of the @alpha2 buffer
 	 * Returns: Pointer to allocated hardware data on success or %NULL on
 	 * failure. Caller is responsible for freeing this.
 	 */
 	struct hostapd_hw_modes * (*get_hw_feature_data)(void *priv,
 							 u16 *num_modes,
-							 u16 *flags, u8 *dfs);
+							 u16 *flags, u8 *dfs,
+							 char *alpha2,
+							 size_t alpha2_len);
 
 	/**
 	 * send_mlme - Send management frame from MLME
