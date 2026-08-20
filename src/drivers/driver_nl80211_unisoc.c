@@ -218,7 +218,9 @@ static int wpa_driver_nl80211_driver_cmd_unisoc(void *priv, char *cmd, char *buf
 			wpa_printf(MSG_ERROR, "%s: failed to issue private command: %s, errno : %s", __func__,
 				cmd, strerror(errno));
 		} else {
+			ret = strlen(buf);
 			wpa_driver_notify_country_change(drv->ctx, cmd);
+			wpa_printf(MSG_DEBUG, "%s %s len = %d", __func__, buf, ret);
 		}
 	}
 	return ret;
@@ -575,4 +577,126 @@ int nl80211_unisoc_set_td_policy(void *priv, u32 td_policy)
 	}
 
 	return ret;
+}
+
+
+int nl80211_unisoc_key_mgmt_set_key(struct wpa_driver_nl80211_data *drv,
+				      const u8 *key, size_t key_len)
+{
+	struct nl_msg *msg;
+	int ret;
+
+	if (!drv || !key || key_len == 0 || key_len > PMK_LEN_MAX)
+		return -EINVAL;
+
+	msg = nl80211_drv_msg(drv, 0, NL80211_CMD_VENDOR);
+	if (!msg)
+		return -1;
+	if (nla_put_u32(msg, NL80211_ATTR_VENDOR_ID, OUI_UNISOC) ||
+	    nla_put_u32(msg, NL80211_ATTR_VENDOR_SUBCMD,
+			UNISOC_NL80211_VENDOR_SUBCMD_KEY_MGMT_SET_KEY) ||
+	    nla_put(msg, NL80211_ATTR_VENDOR_DATA, key_len, key)) {
+		nl80211_nlmsg_clear(msg);
+		nlmsg_free(msg);
+		return -1;
+	}
+	ret = send_and_recv_cmd(drv, msg);
+	if (ret) {
+		wpa_printf(MSG_DEBUG, "nl80211: Key management set key failed: ret=%d (%s)",
+			   ret, strerror(-ret));
+	}
+
+	return ret;
+}
+
+
+struct unisoc_features_info {
+	u8 *flags;
+	size_t flags_len;
+};
+
+
+static int check_feature(enum unisoc_vendor_features feature,
+			 struct unisoc_features_info *info)
+{
+	size_t idx = feature / 8;
+	return info && info->flags && (idx < info->flags_len) &&
+		(info->flags[idx] & BIT(feature % 8));
+}
+
+
+static int features_info_handler(struct nl_msg *msg, void *arg)
+{
+	struct nlattr *tb[NL80211_ATTR_MAX + 1];
+	struct genlmsghdr *gnlh = nlmsg_data(nlmsg_hdr(msg));
+	struct unisoc_features_info *info = arg;
+	struct nlattr *nl_vend, *attr;
+
+	nla_parse(tb, NL80211_ATTR_MAX, genlmsg_attrdata(gnlh, 0),
+		  genlmsg_attrlen(gnlh, 0), NULL);
+
+	nl_vend = tb[NL80211_ATTR_VENDOR_DATA];
+	if (nl_vend) {
+		struct nlattr *tb_vendor[UNISOC_VENDOR_ATTR_MAX + 1];
+
+		if (nla_parse(tb_vendor, UNISOC_VENDOR_ATTR_MAX,
+			  nla_data(nl_vend), nla_len(nl_vend), NULL) < 0)
+			return NL_SKIP;
+
+		attr = tb_vendor[UNISOC_VENDOR_ATTR_FEATURE_FLAGS];
+		if (attr && !info->flags) {
+			int len = nla_len(attr);
+			if (len > 0) {
+				info->flags = os_malloc(len);
+				if (info->flags) {
+					os_memcpy(info->flags, nla_data(attr), len);
+					info->flags_len = len;
+				}
+			}
+		}
+	}
+
+	return NL_SKIP;
+}
+
+
+void nl80211_unisoc_get_features(struct wpa_driver_nl80211_data *drv)
+{
+	struct nl_msg *msg;
+	struct unisoc_features_info info;
+	int ret;
+
+	if (!drv->get_features_vendor_cmd_avail)
+		return;
+
+	if (!(msg = nl80211_drv_msg(drv, 0, NL80211_CMD_VENDOR)) ||
+	    nla_put_u32(msg, NL80211_ATTR_VENDOR_ID, OUI_UNISOC) ||
+	    nla_put_u32(msg, NL80211_ATTR_VENDOR_SUBCMD,
+			UNISOC_NL80211_VENDOR_SUBCMD_GET_FEATURES)) {
+		nlmsg_free(msg);
+		return;
+	}
+
+	os_memset(&info, 0, sizeof(info));
+	ret = send_and_recv_resp(drv, msg, features_info_handler, &info);
+	if (ret || !info.flags) {
+		os_free(info.flags);
+		return;
+	}
+
+	if (check_feature(UNISOC_VENDOR_FEATURE_KEY_MGMT_OFFLOAD, &info)) {
+		wpa_printf(MSG_DEBUG, "The driver supports KEY_MGMT_OFFLOAD");
+		drv->capa.flags |= WPA_DRIVER_FLAGS_KEY_MGMT_OFFLOAD;
+	}
+
+	if (check_feature(UNISOC_VENDOR_FEATURE_SUPPORT_HW_MODE_ANY, &info)) {
+		wpa_printf(MSG_DEBUG, "The driver supports HW_MODE_ANY");
+		drv->capa.flags |= WPA_DRIVER_FLAGS_SUPPORT_HW_MODE_ANY;
+	}
+
+	if (check_feature(UNISOC_VENDOR_FEATURE_RSN_OVERRIDE_STA, &info)) {
+		wpa_printf(MSG_DEBUG, "The driver supports RSN overriding in STA mode");
+		drv->capa.flags2 |= WPA_DRIVER_FLAGS2_RSN_OVERRIDE_STA;
+	}
+	os_free(info.flags);
 }

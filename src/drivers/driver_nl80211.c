@@ -4213,6 +4213,13 @@ static int wpa_driver_nl80211_set_key(struct i802_bss *bss,
 			}
 		}
 #endif /* CONFIG_DRIVER_NL80211_BRCM || CONFIG_DRIVER_NL80211_SYNA */
+#ifdef CONFIG_DRIVER_NL80211_UNISOC
+		if (drv->chip_vendor_id == OUI_UNISOC) {
+			wpa_printf(MSG_DEBUG, "nl80211: key_mgmt_set_key with key_len %zu",
+					key_len);
+			return nl80211_unisoc_key_mgmt_set_key(drv, key, key_len);
+		}
+#endif /* CONFIG_DRIVER_NL80211_UNISOC */
 
 		/* The driver does not have any offload mechanism for PMK, so
 		 * there is no need to configure this key. */
