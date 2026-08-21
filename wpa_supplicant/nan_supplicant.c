@@ -1697,26 +1697,33 @@ int wpas_nan_start(struct wpa_supplicant *wpa_s)
 	local_config = wpa_s->nan_cluster_config;
 
 	if (local_config.dual_band) {
-		int freq = local_config.high_band_cfg.frequency;
-
-		if (!wpas_nan_is_freq_allowed(wpa_s, freq)) {
+		if (!(wpa_s->nan_capa.drv_flags &
+		      WPA_DRIVER_FLAGS_NAN_SUPPORT_DUAL_BAND)) {
 			wpa_printf(MSG_DEBUG,
-				   "NAN: Default 5GHz freq %d is not allowed",
-				   freq);
-			if (freq != 5745 &&
-			    wpas_nan_is_freq_allowed(wpa_s, 5745)) {
+				   "NAN: Driver does not support dual-band NAN, disabling dual band");
+			local_config.dual_band = 0;
+		} else {
+			int freq = local_config.high_band_cfg.frequency;
+
+			if (!wpas_nan_is_freq_allowed(wpa_s, freq)) {
 				wpa_printf(MSG_DEBUG,
-				           "NAN: Fallback to 5GHz freq 5745");
-				local_config.high_band_cfg.frequency = 5745;
-			} else if (freq != 5220 &&
-			           wpas_nan_is_freq_allowed(wpa_s, 5220)) {
-				wpa_printf(MSG_DEBUG,
-				           "NAN: Fallback to 5GHz freq 5220");
-				local_config.high_band_cfg.frequency = 5220;
-			} else {
-				wpa_printf(MSG_DEBUG,
-					   "NAN: No allowed 5GHz social channel found, disabling dual band");
-				local_config.dual_band = 0;
+					   "NAN: Default 5GHz freq %d is not allowed",
+					   freq);
+				if (freq != 5745 &&
+				    wpas_nan_is_freq_allowed(wpa_s, 5745)) {
+					wpa_printf(MSG_DEBUG,
+					           "NAN: Fallback to 5GHz freq 5745");
+					local_config.high_band_cfg.frequency = 5745;
+				} else if (freq != 5220 &&
+				           wpas_nan_is_freq_allowed(wpa_s, 5220)) {
+					wpa_printf(MSG_DEBUG,
+					           "NAN: Fallback to 5GHz freq 5220");
+					local_config.high_band_cfg.frequency = 5220;
+				} else {
+					wpa_printf(MSG_DEBUG,
+						   "NAN: No allowed 5GHz social channel found, disabling dual band");
+					local_config.dual_band = 0;
+				}
 			}
 		}
 	}
@@ -2143,11 +2150,22 @@ int wpas_nan_set(struct wpa_supplicant *wpa_s, char *cmd)
 
 int wpas_nan_update_conf(struct wpa_supplicant *wpa_s)
 {
+	struct nan_cluster_config local_config;
+
 	if (!wpas_nan_ready(wpa_s))
 		return -1;
 
+	local_config = wpa_s->nan_cluster_config;
+	if (local_config.dual_band &&
+	    !(wpa_s->nan_capa.drv_flags &
+	      WPA_DRIVER_FLAGS_NAN_SUPPORT_DUAL_BAND)) {
+		wpa_printf(MSG_DEBUG,
+			   "NAN: Driver does not support dual-band NAN, disabling dual band");
+		local_config.dual_band = 0;
+	}
+
 	wpa_printf(MSG_DEBUG, "NAN: Update NAN configuration");
-	return nan_update_config(wpa_s->nan, &wpa_s->nan_cluster_config);
+	return nan_update_config(wpa_s->nan, &local_config);
 }
 
 
