@@ -1931,4 +1931,5 @@ void wpas_rtt_measurement_complete(struct wpa_supplicant *wpa_s,
 
 	/* Notify AIDL that ranging is complete */
 	wpas_notify_pr_ranging_complete(wpa_s, complete->cookie);
+	wpas_notify_pr_ranging_terminated(wpa_s, PR_SESSION_END_PEER_COMPLETE);
 }
