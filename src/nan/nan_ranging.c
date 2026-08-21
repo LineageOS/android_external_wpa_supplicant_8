@@ -282,7 +282,24 @@ int nan_ranging_negotiate_committed_range_schedule(struct nan_data *nan,
 							os_memset(&dummy_local_chan, 0, sizeof(dummy_local_chan));
 							dummy_local_chan.chan.freq = freq;
 							dummy_local_chan.chan.center_freq1 = freq;
-							dummy_local_chan.chan.bandwidth = 20; // Default
+							int bw = op_class_to_bandwidth(peer_chan->op_class);
+							dummy_local_chan.chan.bandwidth = bw;
+							dummy_local_chan.chan.center_freq1 = freq;
+							if (bw == 80) {
+								int pri_idx = ffs(peer_chan->pri_chan_bitmap) - 1;
+								if (pri_idx >= 0 && pri_idx < 4) {
+									dummy_local_chan.chan.freq = freq - 30 + (pri_idx * 20);
+								} else {
+									dummy_local_chan.chan.freq = freq - 30; // Fallback
+								}
+							} else if (bw == 160) {
+								int pri_idx = ffs(peer_chan->pri_chan_bitmap) - 1;
+								if (pri_idx >= 0 && pri_idx < 8) {
+									dummy_local_chan.chan.freq = freq - 70 + (pri_idx * 20);
+								} else {
+									dummy_local_chan.chan.freq = freq - 70; // Fallback
+								}
+							}
 							chosen_local_chan = &dummy_local_chan;
 							chosen_peer_entry = peer_entry;
 							found = true;
@@ -650,6 +667,27 @@ int nan_action_rx_ranging(struct nan_data *nan, struct nan_peer *peer,
 										negotiated_params.op_class = peer_chan->op_class;
 										negotiated_params.bw =
 											op_class_to_bandwidth(peer_chan->op_class);
+										if (negotiated_params.bw == 80) {
+											int pri_idx = ffs(peer_chan->pri_chan_bitmap) - 1;
+											if (pri_idx >= 0 && pri_idx < 4) {
+												negotiated_params.freq = freq - 30 + (pri_idx * 20);
+												u8 primary_chan;
+												if (ieee80211_freq_to_chan(negotiated_params.freq,
+														&primary_chan) != NUM_HOSTAPD_MODES) {
+													negotiated_params.channel = primary_chan;
+												}
+											}
+										} else if (negotiated_params.bw == 160) {
+											int pri_idx = ffs(peer_chan->pri_chan_bitmap) - 1;
+											if (pri_idx >= 0 && pri_idx < 8) {
+												negotiated_params.freq = freq - 70 + (pri_idx * 20);
+												u8 primary_chan;
+												if (ieee80211_freq_to_chan(negotiated_params.freq,
+														&primary_chan) != NUM_HOSTAPD_MODES) {
+													negotiated_params.channel = primary_chan;
+												}
+											}
+										}
 									}
 								}
 							}

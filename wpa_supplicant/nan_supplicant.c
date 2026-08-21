@@ -5088,9 +5088,28 @@ void wpas_nan_de_ranging_negotiated(void *ctx, const u8 *peer_addr,
 
 
 
+	u8 pri_chan = negotiated_params->channel;
+	u8 op_class_20;
+
+	/*
+	 * wpas_pr_op_class_to_chan_params expects the primary channel number.
+	 * In NAN ranging parameters, negotiated_params->channel might be the center
+	 * channel (e.g. for 80MHz). Derive the primary channel from the primary
+	 * frequency.
+	 */
+	if (ieee80211_freq_to_channel_ext(negotiated_params->freq, 0,
+					  CONF_OPER_CHWIDTH_USE_HT,
+					  &op_class_20, &pri_chan) ==
+	    NUM_HOSTAPD_MODES) {
+		wpa_printf(MSG_DEBUG,
+			   "NAN: Failed to get primary channel for freq %d, using negotiated channel %u",
+			   negotiated_params->freq, negotiated_params->channel);
+		pri_chan = negotiated_params->channel;
+	}
+
 	/* Derive center frequencies and channel width from op_class/channel */
 	ret = wpas_pr_op_class_to_chan_params(negotiated_params->op_class,
-					      negotiated_params->channel,
+					      pri_chan,
 					      &center_freq1, &center_freq2,
 					      &channel_width);
 	if (ret < 0) {
