@@ -38,8 +38,9 @@
 #include "driver_i.h"
 
 #ifdef MAINLINE_SUPPLICANT
-using aidl::android::system::wifi::mainline_supplicant::NanCapabilities;
-using aidl::android::system::wifi::mainline_supplicant::NanStatus;
+namespace nan_defs = ::aidl::android::system::wifi::mainline_supplicant;
+#else
+namespace nan_defs = ::aidl::android::hardware::wifi::supplicant;
 #endif
 
 namespace aidl {
@@ -276,45 +277,51 @@ public:
 		u32 reason);
 #ifdef MAINLINE_SUPPLICANT
 	void notifyNanCapabilitiesResponse(const std::string iface_name,
-		const char16_t id, const NanStatus status, const NanCapabilities capabilities);
+		const char16_t id, const nan_defs::NanStatus status,
+		const nan_defs::NanCapabilities capabilities);
 	void notifyNanConfigResponse(const std::string iface_name,
-		const char16_t id, const NanStatus status);
+		const char16_t id, const nan_defs::NanStatus status);
 	void notifyNanCreateDataInterfaceResponse(const std::string iface_name,
-		const char16_t id, const NanStatus status);
+		const char16_t id, const nan_defs::NanStatus status);
 	void notifyNanDeleteDataInterfaceResponse(const std::string iface_name,
-		const char16_t id, const NanStatus status);
+		const char16_t id, const nan_defs::NanStatus status);
 	void notifyNanEnableResponse(const std::string iface_name, const char16_t id,
-		const NanStatus status);
+		const nan_defs::NanStatus status);
 	void notifyNanDisableResponse(const std::string iface_name, const char16_t id,
-		const NanStatus status);
+		const nan_defs::NanStatus status);
 	void notifyNanStartPublishResponse(const std::string iface_name,
-		const char16_t id, const NanStatus status, const int8_t session_id);
+		const char16_t id, const nan_defs::NanStatus status,
+		const int8_t session_id);
 	void notifyNanStartSubscribeResponse(const std::string iface_name,
-		const char16_t id, const NanStatus status, const int8_t session_id);
+		const char16_t id, const nan_defs::NanStatus status,
+		const int8_t session_id);
 	void notifyNanStopPublishResponse(const std::string iface_name,
-		const char16_t id, const NanStatus status);
+		const char16_t id, const nan_defs::NanStatus status);
 	void notifyNanStopSubscribeResponse(const std::string iface_name,
-		const char16_t id, const NanStatus status);
+		const char16_t id, const nan_defs::NanStatus status);
 	void notifyNanTransmitFollowupResponse(const std::string iface_name,
-		const char16_t id, const NanStatus status);
+		const char16_t id, const nan_defs::NanStatus status);
 	void notifyNanInitiateBootstrappingResponse(const std::string iface_name,
-		const char16_t id, const NanStatus status, const int8_t bootstrapping_id);
+		const char16_t id, const nan_defs::NanStatus status,
+		const int32_t bootstrapping_id);
 	void notifyNanRespondToBootstrappingIndicationResponse(const std::string iface_name,
-		const char16_t id, const NanStatus status);
+		const char16_t id, const nan_defs::NanStatus status);
 	void notifyNanInitiatePairingResponse(const std::string iface_name,
-		const char16_t id, const NanStatus status, const int8_t pairing_id);
+		const char16_t id, const nan_defs::NanStatus status,
+		const int32_t pairing_id);
 	void notifyNanRespondToPairingIndicationResponse(const std::string iface_name,
-		const char16_t id, const NanStatus status);
+		const char16_t id, const nan_defs::NanStatus status);
 	void notifyNanTerminatePairingResponse(const std::string iface_name,
-		const char16_t id, const NanStatus status);
+		const char16_t id, const nan_defs::NanStatus status);
 	void notifyNanInitiateDataPathResponse(const std::string iface_name,
-		const char16_t id, const NanStatus status, const int8_t ndp_id);
+		const char16_t id, const nan_defs::NanStatus status,
+		const int32_t ndp_id);
 	void notifyNanRespondToDataPathIndicationResponse(const std::string iface_name,
-		const char16_t id, const NanStatus status);
+		const char16_t id, const nan_defs::NanStatus status);
 	void notifyNanTerminateDataPathResponse(const std::string iface_name,
-		const char16_t id, const NanStatus status);
+		const char16_t id, const nan_defs::NanStatus status);
 	void notifyNanScheduleUpdateResponse(const std::string iface_name,
-		const char16_t id, const NanStatus status);
+		const char16_t id, const nan_defs::NanStatus status);
 #endif /* MAINLINE_SUPPLICANT */
 
 	int getP2pIfaceAidlObjectByIfname(

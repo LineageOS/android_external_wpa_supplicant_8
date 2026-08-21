@@ -18,6 +18,11 @@
 #include <android/binder_process.h>
 #include <android/binder_manager.h>
 #include <aidl/android/hardware/wifi/supplicant/IpVersion.h>
+#ifdef MAINLINE_SUPPLICANT
+#include <aidl/android/system/wifi/mainline_supplicant/NanBandIndex.h>
+#else
+#include <aidl/android/hardware/wifi/supplicant/NanBandIndex.h>
+#endif
 #include <cutils/properties.h>
 #ifdef CONFIG_PR
 #include "src/common/proximity_ranging.h"
@@ -77,51 +82,6 @@ using RttResult =
 using aidl::android::hardware::wifi::supplicant::RttType;
 using aidl::android::hardware::wifi::supplicant::RttBw;
 using aidl::android::hardware::wifi::supplicant::WifiInformationElement;
-
-#ifdef MAINLINE_SUPPLICANT
-#ifdef CONFIG_NAN
-using aidl::android::system::wifi::mainline_supplicant::NanBandIndex;
-using aidl::android::system::wifi::mainline_supplicant::NanClusterEventInd;
-using aidl::android::system::wifi::mainline_supplicant::NanFollowupReceivedInd;
-using aidl::android::system::wifi::mainline_supplicant::NanIdentityResolutionAttribute;
-using aidl::android::system::wifi::mainline_supplicant::NanMatchInd;
-using aidl::android::system::wifi::mainline_supplicant::NanStatus;
-using aidl::android::system::wifi::mainline_supplicant::NanPairingConfig;
-using NanStatusCode =
-	aidl::android::system::wifi::mainline_supplicant::NanStatus::NanStatusCode;
-using NanClusterEventType = aidl::android::system::wifi::mainline_supplicant::
-	NanClusterEventType;
-using NanBootstrappingRequestInd =
-	aidl::android::system::wifi::mainline_supplicant::NanBootstrappingRequestInd;
-using NanBootstrappingMethod =
-	aidl::android::system::wifi::mainline_supplicant::NanBootstrappingMethod;
-using NanBootstrappingConfirmInd =
-	aidl::android::system::wifi::mainline_supplicant::NanBootstrappingConfirmInd;
-using NanBootstrappingResponseCode =
-	aidl::android::system::wifi::mainline_supplicant::NanBootstrappingConfirmInd::
-	NanBootstrappingResponseCode;
-using NanPairingRequestInd =
-	aidl::android::system::wifi::mainline_supplicant::NanPairingRequestInd;
-using NanPairingConfirmInd =
-	aidl::android::system::wifi::mainline_supplicant::NanPairingConfirmInd;
-using NanDataPathRequestInd =
-	aidl::android::system::wifi::mainline_supplicant::NanDataPathRequestInd;
-using NanDataPathChannelInfo =
-	aidl::android::system::wifi::mainline_supplicant::NanDataPathChannelInfo;
-using NanDataPathConfirmInd =
-	aidl::android::system::wifi::mainline_supplicant::NanDataPathConfirmInd;
-using NanDataPathScheduleUpdateInd =
-	aidl::android::system::wifi::mainline_supplicant::NanDataPathScheduleUpdateInd;
-using NanCipherSuiteType =
-	aidl::android::system::wifi::mainline_supplicant::NanCipherSuiteType;
-using NanPairingRequestType =
-	aidl::android::system::wifi::mainline_supplicant::NanPairingRequestType;
-using NanPairingAkm =
-	aidl::android::system::wifi::mainline_supplicant::NanPairingAkm;
-using NpkSecurityAssociation =
-	aidl::android::system::wifi::mainline_supplicant::NpkSecurityAssociation;
-#endif
-#endif
 
 /**
  * Check if the provided |wpa_supplicant| structure represents a P2P iface or
@@ -3813,13 +3773,13 @@ void AidlManager::notifyAuthStatusCode(struct wpa_supplicant *wpa_s,
 
 #ifdef MAINLINE_SUPPLICANT
 #ifdef CONFIG_NAN
-NanMatchInd createNanServiceMatchResult(
+nan_defs::NanMatchInd createNanServiceMatchResult(
 	int own_id, int peer_id, const u8* peer_addr, const u8* ssi, size_t ssi_len,
 	const u8* match_filter, size_t match_filter_len,
 	bool pairing_setup, bool pairing_cache, bool pairing_verification,
 	u16 pbm, const u8* nonce, const u8* tag)
 {
-	NanMatchInd nanMatchInfo;
+	nan_defs::NanMatchInd nanMatchInfo;
 	nanMatchInfo.discoverySessionId = own_id;
 	nanMatchInfo.peerId = peer_id;
 	nanMatchInfo.addr = macAddrToArray(peer_addr);
@@ -3829,14 +3789,14 @@ NanMatchInd createNanServiceMatchResult(
 	if (match_filter != NULL && match_filter_len > 0) {
 		nanMatchInfo.matchFilter = byteArrToVec(match_filter, match_filter_len);
 	}
-	NanPairingConfig nanPairingConfig;
+	nan_defs::NanPairingConfig nanPairingConfig;
 	nanPairingConfig.enablePairingSetup = pairing_setup;
 	nanPairingConfig.enablePairingCache = pairing_cache;
 	nanPairingConfig.enablePairingVerification = pairing_verification;
 	nanPairingConfig.supportedBootstrappingMethods = pbm;
 	nanMatchInfo.peerPairingConfig = nanPairingConfig;
 	if (nonce != NULL && tag != NULL) {
-		NanIdentityResolutionAttribute nanIdentityResolutionAttribute;
+		nan_defs::NanIdentityResolutionAttribute nanIdentityResolutionAttribute;
 		std::copy(nonce, nonce + DEVICE_IDENTITY_NONCE_LEN,
 				  std::begin(nanIdentityResolutionAttribute.nonce));
 		std::copy(tag, tag + DEVICE_IDENTITY_TAG_LEN,
@@ -3846,36 +3806,36 @@ NanMatchInd createNanServiceMatchResult(
 	return nanMatchInfo;
 }
 
-NanStatus convertNanTerminateReasonCodeToAidl(nan_de_reason reason)
+nan_defs::NanStatus convertNanTerminateReasonCodeToAidl(nan_de_reason reason)
 {
-	NanStatus ret;
+	nan_defs::NanStatus ret;
 	switch (reason) {
 	case NAN_DE_REASON_USER_REQUEST:
-		ret.status = NanStatusCode::SUCCESS;
+		ret.status = nan_defs::NanStatus::NanStatusCode::SUCCESS;
 		break;
 	case NAN_DE_REASON_TIMEOUT:
 	case NAN_DE_REASON_FAILURE:
 	default:
-		ret.status = NanStatusCode::INTERNAL_FAILURE;
+		ret.status = nan_defs::NanStatus::NanStatusCode::INTERNAL_FAILURE;
 	}
 	return ret;
 }
 
-NanStatus convertNanReasonToAidl(enum nan_reason reason)
+nan_defs::NanStatus convertNanReasonToAidl(enum nan_reason reason)
 {
-	NanStatus ret;
+	nan_defs::NanStatus ret;
 	switch (reason) {
 	case NAN_REASON_RESOURCE_LIMITATION:
-		ret.status = NanStatusCode::NO_RESOURCES_AVAILABLE;
+		ret.status = nan_defs::NanStatus::NanStatusCode::NO_RESOURCES_AVAILABLE;
 		return ret;
 	case NAN_REASON_INVALID_PARAMETERS:
-		ret.status = NanStatusCode::INVALID_ARGS;
+		ret.status = nan_defs::NanStatus::NanStatusCode::INVALID_ARGS;
 		return ret;
 	case NAN_REASON_FTM_PARAMETERS_INCAPABLE:
-		ret.status = NanStatusCode::NOT_SUPPORTED;
+		ret.status = nan_defs::NanStatus::NanStatusCode::NOT_SUPPORTED;
 		return ret;
 	default:
-		ret.status = NanStatusCode::INTERNAL_FAILURE;
+		ret.status = nan_defs::NanStatus::NanStatusCode::INTERNAL_FAILURE;
 		return ret;
 	}
 }
@@ -3986,7 +3946,7 @@ void AidlManager::notifyNanMessageReceived(
 #ifdef CONFIG_NAN
 	if (nan_iface_object_map_.find(wpa_s->ifname) !=
 		nan_iface_object_map_.end()) {
-		NanFollowupReceivedInd message_received_info;
+		nan_defs::NanFollowupReceivedInd message_received_info;
 		message_received_info.discoverySessionId = id;
 		message_received_info.peerId = peer_instance_id;
 		message_received_info.addr = macAddrToArray(peer_addr);
@@ -4276,7 +4236,7 @@ void AidlManager::notifyNanClusterEvent(
 	if (!wpa_s || !peer_addr)
 		return;
 
-	NanClusterEventInd cluster_event_info;
+	nan_defs::NanClusterEventInd cluster_event_info;
 	auto it = nan_iface_object_map_.find(wpa_s->ifname);
 	if (it == nan_iface_object_map_.end()) {
 		return;
@@ -4284,11 +4244,11 @@ void AidlManager::notifyNanClusterEvent(
 
 	cluster_event_info.addr = macAddrToArray(peer_addr);
 	if (new_cluster == kNanClusterStarted) {
-		cluster_event_info.eventType = NanClusterEventType::STARTED_CLUSTER;
+		cluster_event_info.eventType = nan_defs::NanClusterEventType::STARTED_CLUSTER;
 	} else if (new_cluster == kNanClusterJoined) {
-		cluster_event_info.eventType = NanClusterEventType::JOINED_CLUSTER;
+		cluster_event_info.eventType = nan_defs::NanClusterEventType::JOINED_CLUSTER;
 	} else if (new_cluster == kNanDiscoveryMacAddressChanged) {
-		cluster_event_info.eventType = NanClusterEventType::DISCOVERY_MAC_ADDRESS_CHANGED;
+		cluster_event_info.eventType = nan_defs::NanClusterEventType::DISCOVERY_MAC_ADDRESS_CHANGED;
 	} else {
 		return;
 	}
@@ -4316,8 +4276,8 @@ void AidlManager::notifyNanTransmitFollowup(
 {
 	if (!wpa_s)
 		return;
-	NanStatus ret;
-	ret.status = (status_code == 0 ? NanStatusCode::SUCCESS : NanStatusCode::NO_OTA_ACK);
+	nan_defs::NanStatus ret;
+	ret.status = (status_code == 0 ? nan_defs::NanStatus::NanStatusCode::SUCCESS : nan_defs::NanStatus::NanStatusCode::NO_OTA_ACK);
 	auto it = nan_iface_object_map_.find(wpa_s->ifname);
 	if (it != nan_iface_object_map_.end() &&
 		it->second->isFollowupReceivedIndicationEnabled()) {
@@ -4330,18 +4290,18 @@ void AidlManager::notifyNanTransmitFollowup(
 }
 
 static int translateBootstrappingMethod(int method) {
-	static const std::map<int, NanBootstrappingMethod> method_map = {
-		{1 << 0, NanBootstrappingMethod::OPPORTUNISTIC_MASK},
-		{1 << 1, NanBootstrappingMethod::PIN_CODE_DISPLAY_MASK},
-		{1 << 2, NanBootstrappingMethod::PASSPHRASE_DISPLAY_MASK},
-		{1 << 3, NanBootstrappingMethod::QR_DISPLAY_MASK},
-		{1 << 4, NanBootstrappingMethod::NFC_TAG_MASK},
-		{1 << 5, NanBootstrappingMethod::PIN_CODE_KEYPAD_MASK},
-		{1 << 6, NanBootstrappingMethod::PASSPHRASE_KEYPAD_MASK},
-		{1 << 7, NanBootstrappingMethod::QR_SCAN_MASK},
-		{1 << 8, NanBootstrappingMethod::NFC_READER_MASK},
-		{1 << 14, NanBootstrappingMethod::SERVICE_MANAGED_MASK},
-		{1 << 15, NanBootstrappingMethod::HANDSHAKE_SKIPPED_MASK},
+	static const std::map<int, nan_defs::NanBootstrappingMethod> method_map = {
+		{1 << 0, nan_defs::NanBootstrappingMethod::OPPORTUNISTIC_MASK},
+		{1 << 1, nan_defs::NanBootstrappingMethod::PIN_CODE_DISPLAY_MASK},
+		{1 << 2, nan_defs::NanBootstrappingMethod::PASSPHRASE_DISPLAY_MASK},
+		{1 << 3, nan_defs::NanBootstrappingMethod::QR_DISPLAY_MASK},
+		{1 << 4, nan_defs::NanBootstrappingMethod::NFC_TAG_MASK},
+		{1 << 5, nan_defs::NanBootstrappingMethod::PIN_CODE_KEYPAD_MASK},
+		{1 << 6, nan_defs::NanBootstrappingMethod::PASSPHRASE_KEYPAD_MASK},
+		{1 << 7, nan_defs::NanBootstrappingMethod::QR_SCAN_MASK},
+		{1 << 8, nan_defs::NanBootstrappingMethod::NFC_READER_MASK},
+		{1 << 14, nan_defs::NanBootstrappingMethod::SERVICE_MANAGED_MASK},
+		{1 << 15, nan_defs::NanBootstrappingMethod::HANDSHAKE_SKIPPED_MASK},
 	};
 
 	auto it = method_map.find(method);
@@ -4361,7 +4321,7 @@ void AidlManager::notifyNanBootstrappingRequestEvent(struct wpa_supplicant *wpa_
 	}
 	if (nan_iface_object_map_.find(wpa_s->ifname) !=
 		nan_iface_object_map_.end()) {
-		NanBootstrappingRequestInd request_ind;
+		nan_defs::NanBootstrappingRequestInd request_ind;
 		request_ind.discoverySessionId = discovery_id;
 		request_ind.peerId = peer_id;
 		request_ind.peerDiscMacAddr = macAddrToArray(peer_nmi_addr);
@@ -4374,7 +4334,7 @@ void AidlManager::notifyNanBootstrappingRequestEvent(struct wpa_supplicant *wpa_
 			return;
 		}
 		request_ind.requestBootstrappingMethod =
-			static_cast<NanBootstrappingMethod>(request_method);
+			static_cast<nan_defs::NanBootstrappingMethod>(request_method);
 		if (ssi != NULL && ssi_len > 0) {
 			request_ind.serviceSpecificInfo = byteArrToVec(ssi, ssi_len);
 		}
@@ -4397,23 +4357,23 @@ void AidlManager::notifyNanBootstrappingConfirmEvent(struct wpa_supplicant *wpa_
 	}
 	if (nan_iface_object_map_.find(wpa_s->ifname) !=
 		nan_iface_object_map_.end()) {
-		NanBootstrappingConfirmInd confirm_ind;
+		nan_defs::NanBootstrappingConfirmInd confirm_ind;
 		confirm_ind.discoverySessionId = handle;
 		int method = translateBootstrappingMethod(bootstrapping_method);
 		if (method == -1) {
 			wpa_printf(MSG_ERROR, "Fail to translate bootstrapping method %d",
 					bootstrapping_method);
 			confirm_ind.bootstrappingMethod =
-				static_cast<NanBootstrappingMethod>(0);
+				static_cast<nan_defs::NanBootstrappingMethod>(0);
 		} else {
 			confirm_ind.bootstrappingMethod =
-				static_cast<NanBootstrappingMethod>(method);
+				static_cast<nan_defs::NanBootstrappingMethod>(method);
 		}
 		confirm_ind.bootstrappingInstanceId = bootstrapping_id;
 		confirm_ind.peerDiscMacAddr = macAddrToArray(peer_nmi_addr);
 		confirm_ind.responseCode = success ?
-			NanBootstrappingResponseCode::REQUEST_ACCEPT :
-			NanBootstrappingResponseCode::REQUEST_REJECT;
+			nan_defs::NanBootstrappingConfirmInd::NanBootstrappingResponseCode::REQUEST_ACCEPT :
+			nan_defs::NanBootstrappingConfirmInd::NanBootstrappingResponseCode::REQUEST_REJECT;
 		if (!success) {
 			confirm_ind.failureReasonCode =
 				convertNanReasonToAidl(static_cast<enum nan_reason>(reason));
@@ -4440,15 +4400,15 @@ void AidlManager::notifyNanPairingRequestEvent(struct wpa_supplicant *wpa_s,
 	}
 	if (nan_iface_object_map_.find(wpa_s->ifname) !=
 		nan_iface_object_map_.end()) {
-		NanPairingRequestInd request_ind;
+		nan_defs::NanPairingRequestInd request_ind;
 
 		request_ind.discoverySessionId = discovery_id;
 		request_ind.peerId = peer_id;
 		request_ind.peerDiscMacAddr = macAddrToArray(peer_nmi_addr);
 		request_ind.pairingInstanceId = pairing_id;
 		request_ind.requestType = is_setup ?
-			NanPairingRequestType::NAN_PAIRING_SETUP :
-			NanPairingRequestType::NAN_PAIRING_VERIFICATION;
+			nan_defs::NanPairingRequestType::NAN_PAIRING_SETUP :
+			nan_defs::NanPairingRequestType::NAN_PAIRING_VERIFICATION;
 		request_ind.enablePairingCache = is_npk_cache_enabled;
 		if (nonce && tag) {
 			std::array<uint8_t, kNiraNonceLenBytes> arr_nonce;
@@ -4467,14 +4427,14 @@ void AidlManager::notifyNanPairingRequestEvent(struct wpa_supplicant *wpa_s,
 	}
 }
 
-static NanPairingRequestType convertIntToNanPairingRequestType(int request_type) {
+static nan_defs::NanPairingRequestType convertIntToNanPairingRequestType(int request_type) {
 	switch (request_type) {
 		case 0:
-			return NanPairingRequestType::NAN_PAIRING_SETUP;
+			return nan_defs::NanPairingRequestType::NAN_PAIRING_SETUP;
 		case 1:
-			return NanPairingRequestType::NAN_PAIRING_VERIFICATION;
+			return nan_defs::NanPairingRequestType::NAN_PAIRING_VERIFICATION;
 		default:
-			return NanPairingRequestType::NAN_PAIRING_UNSPECIFIED_REQUEST_TYPE;
+			return nan_defs::NanPairingRequestType::NAN_PAIRING_UNSPECIFIED_REQUEST_TYPE;
 	}
 }
 
@@ -4488,7 +4448,7 @@ void AidlManager::notifyNanPairingConfirmEvent(struct wpa_supplicant *wpa_s,
 
 	if (nan_iface_object_map_.find(wpa_s->ifname) !=
 		nan_iface_object_map_.end()) {
-		NanPairingConfirmInd confirm_ind;
+		nan_defs::NanPairingConfirmInd confirm_ind;
 
 		confirm_ind.pairingInstanceId = pairing_id;
 		confirm_ind.pairingSuccess = success;
@@ -4518,7 +4478,7 @@ void AidlManager::notifyPairingSecurityAssociationReceivedEvent(struct wpa_suppl
 
 	if (nan_iface_object_map_.find(wpa_s->ifname) !=
 		nan_iface_object_map_.end() && peer_nik && npk) {
-		NpkSecurityAssociation npksa;
+		nan_defs::NpkSecurityAssociation npksa;
 		std::array<uint8_t, kNikLenBytes> arr_peer_nik;
 		std::copy(peer_nik, peer_nik + nik_len, std::begin(arr_peer_nik));
 		npksa.peerNanIdentityKey = arr_peer_nik;
@@ -4534,9 +4494,9 @@ void AidlManager::notifyPairingSecurityAssociationReceivedEvent(struct wpa_suppl
 		std::copy(npk, npk + npk_len, std::begin(arr_npk));
 		npksa.npk = arr_npk;
 		if (akmp == WPA_KEY_MGMT_PASN) {
-			npksa.akm = NanPairingAkm::PASN;
+			npksa.akm = nan_defs::NanPairingAkm::PASN;
 		} else if (akmp == WPA_KEY_MGMT_SAE) {
-			npksa.akm = NanPairingAkm::SAE;
+			npksa.akm = nan_defs::NanPairingAkm::SAE;
 		} else {
 			wpa_printf(MSG_ERROR, "Invalid AKM type in pairing confirm event");
 			return;
@@ -4546,8 +4506,8 @@ void AidlManager::notifyPairingSecurityAssociationReceivedEvent(struct wpa_suppl
 			return;
 		}
 		npksa.cipherType = cipher == WPA_CIPHER_CCMP
-				? NanCipherSuiteType::PUBLIC_KEY_PASN_128_MASK
-				: NanCipherSuiteType::PUBLIC_KEY_PASN_256_MASK;
+				? nan_defs::NanCipherSuiteType::PUBLIC_KEY_PASN_128_MASK
+				: nan_defs::NanCipherSuiteType::PUBLIC_KEY_PASN_256_MASK;
 
 		callWithEachNanIfaceCallback(
 			misc_utils::charBufToString(wpa_s->ifname),
@@ -4573,6 +4533,7 @@ static std::string bytesToHexString(const uint8_t* data, size_t len) {
 static std::vector<::aidl::android::system::wifi::mainline_supplicant::NanSchedule> convertPeerSchedules(
 	const struct nan_peer_schedule* sched, const struct nan_peer_potential_avail* pot)
 {
+	constexpr int32_t kNanBandUnknown = -1;
 	std::vector<::aidl::android::system::wifi::mainline_supplicant::NanSchedule> peer_schedule;
 	if (sched) {
 		for (int i = 0; i < sched->n_maps && i < NAN_MAX_MAPS; i++) {
@@ -4586,13 +4547,13 @@ static std::vector<::aidl::android::system::wifi::mainline_supplicant::NanSchedu
 				bitmap.isFrequencySet = true;
 				bitmap.channelFrequency = chan.chan.freq;
 				if (chan.chan.freq >= 2412 && chan.chan.freq <= 2484) {
-					bitmap.band = NanBandIndex::NAN_BAND_24GHZ;
+					bitmap.band = nan_defs::NanBandIndex::NAN_BAND_24GHZ;
 				} else if (chan.chan.freq >= 5180 && chan.chan.freq <= 5885) {
-					bitmap.band = NanBandIndex::NAN_BAND_5GHZ;
+					bitmap.band = nan_defs::NanBandIndex::NAN_BAND_5GHZ;
 				} else if (chan.chan.freq >= 5950) {
-					bitmap.band = NanBandIndex::NAN_BAND_6GHZ;
+					bitmap.band = nan_defs::NanBandIndex::NAN_BAND_6GHZ;
 				} else {
-					bitmap.band = NanBandIndex::NAN_BAND_UNKNOWN;
+					bitmap.band = static_cast<nan_defs::NanBandIndex>(kNanBandUnknown);
 				}
 
 				bitmap.preference = 0;
@@ -4618,7 +4579,7 @@ static std::vector<::aidl::android::system::wifi::mainline_supplicant::NanSchedu
 				peer_schedule[0].potentialSchedule.push_back(bitmap);
 				return;
 			}
-			int target_map_id = (bitmap.band == NanBandIndex::NAN_BAND_24GHZ) ? 0 : 1;
+			int target_map_id = (bitmap.band == nan_defs::NanBandIndex::NAN_BAND_24GHZ) ? 0 : 1;
 			auto it = std::find_if(peer_schedule.begin(), peer_schedule.end(),
 				[target_map_id](const auto& s) { return s.mapId == target_map_id; });
 			if (it != peer_schedule.end()) {
@@ -4640,13 +4601,13 @@ static std::vector<::aidl::android::system::wifi::mainline_supplicant::NanSchedu
 					bitmap.isFrequencySet = false;
 					u8 b_id = entry.entries[j].band_id;
 					if (b_id == NAN_BAND_ENTRY_2G) {
-						bitmap.band = NanBandIndex::NAN_BAND_24GHZ;
+						bitmap.band = nan_defs::NanBandIndex::NAN_BAND_24GHZ;
 					} else if (b_id == NAN_BAND_ENTRY_5G) {
-						bitmap.band = NanBandIndex::NAN_BAND_5GHZ;
+						bitmap.band = nan_defs::NanBandIndex::NAN_BAND_5GHZ;
 					} else if (b_id == NAN_BAND_ENTRY_6G) {
-						bitmap.band = NanBandIndex::NAN_BAND_6GHZ;
+						bitmap.band = nan_defs::NanBandIndex::NAN_BAND_6GHZ;
 					} else {
-						bitmap.band = NanBandIndex::NAN_BAND_UNKNOWN;
+						bitmap.band = static_cast<nan_defs::NanBandIndex>(kNanBandUnknown);
 					}
 					add_potential_schedule(bitmap);
 				} else {
@@ -4670,13 +4631,13 @@ static std::vector<::aidl::android::system::wifi::mainline_supplicant::NanSchedu
 									if (freq > 0) {
 										bitmap.channelFrequency = freq;
 										if (freq >= 2412 && freq <= 2484) {
-											bitmap.band = NanBandIndex::NAN_BAND_24GHZ;
+											bitmap.band = nan_defs::NanBandIndex::NAN_BAND_24GHZ;
 										} else if (freq >= 5180 && freq <= 5885) {
-											bitmap.band = NanBandIndex::NAN_BAND_5GHZ;
+											bitmap.band = nan_defs::NanBandIndex::NAN_BAND_5GHZ;
 										} else if (freq >= 5950) {
-											bitmap.band = NanBandIndex::NAN_BAND_6GHZ;
+											bitmap.band = nan_defs::NanBandIndex::NAN_BAND_6GHZ;
 										} else {
-											bitmap.band = NanBandIndex::NAN_BAND_UNKNOWN;
+											bitmap.band = static_cast<nan_defs::NanBandIndex>(kNanBandUnknown);
 										}
 										add_potential_schedule(bitmap);
 									}
@@ -4702,7 +4663,7 @@ void AidlManager::notifyNanDataPathRequestEvent(struct wpa_supplicant *wpa_s,
 
 	if (nan_iface_object_map_.find(wpa_s->ifname) !=
 		nan_iface_object_map_.end()) {
-		NanDataPathRequestInd request_ind;
+		nan_defs::NanDataPathRequestInd request_ind;
 		request_ind.discoverySessionId = discovery_id;
 		request_ind.peerDiscMacAddr = macAddrToArray(peer_nmi_addr);
 		request_ind.ndiInitMac = macAddrToArray(init_ndi_addr);
@@ -4733,7 +4694,7 @@ void AidlManager::notifyNanDataPathConfirmEvent(struct wpa_supplicant *wpa_s,
 
 	if (nan_iface_object_map_.find(wpa_s->ifname) !=
 		nan_iface_object_map_.end()) {
-		NanDataPathConfirmInd confirm_ind;
+		nan_defs::NanDataPathConfirmInd confirm_ind;
 		confirm_ind.ndpInstanceId = ndp_id;
 		confirm_ind.dataPathSetupSuccess = success;
 		if (!success) {
@@ -4744,13 +4705,13 @@ void AidlManager::notifyNanDataPathConfirmEvent(struct wpa_supplicant *wpa_s,
 		if (app_info && app_info_len > 0) {
 			confirm_ind.appInfo = byteArrToVec(app_info, app_info_len);
 		}
-		std::vector<NanDataPathChannelInfo> channel_info;
+		std::vector<nan_defs::NanDataPathChannelInfo> channel_info;
 		if (num_configs > 0 && (!channel_freq_mhz || !bandwidth || !num_spatial_stream)) {
 			wpa_printf(MSG_ERROR, "Invalid channel info in data path confirm event");
 			return;
 		}
 		for (size_t i = 0; i < num_configs; ++i) {
-			NanDataPathChannelInfo info;
+			nan_defs::NanDataPathChannelInfo info;
 			info.channelFreqMhz = channel_freq_mhz[i];
 			info.channelBandwidth = convertSupplicantChannelWidthToAidl(bandwidth[i]);
 			info.numSpatialStreams = num_spatial_stream[i];
@@ -4777,16 +4738,16 @@ void AidlManager::notifyNanDataPathScheduleUpdateEvent(struct wpa_supplicant *wp
 
 	if (nan_iface_object_map_.find(wpa_s->ifname) !=
 		nan_iface_object_map_.end()) {
-		NanDataPathScheduleUpdateInd schedule_update_ind;
+		nan_defs::NanDataPathScheduleUpdateInd schedule_update_ind;
 		schedule_update_ind.peerDiscoveryAddress = macAddrToArray(peer_nmi_addr);
 
-		std::vector<NanDataPathChannelInfo> channel_info;
+		std::vector<nan_defs::NanDataPathChannelInfo> channel_info;
 		if (num_configs > 0 && (!channel_freq_mhz || !bandwidth || !num_spatial_stream)) {
 			wpa_printf(MSG_ERROR, "Invalid channel info in data path schedule update event");
 			return;
 		}
 		for (size_t i = 0; i < num_configs; ++i) {
-			NanDataPathChannelInfo info;
+			nan_defs::NanDataPathChannelInfo info;
 			info.channelFreqMhz = channel_freq_mhz[i];
 			info.channelBandwidth = convertSupplicantChannelWidthToAidl(bandwidth[i]);
 			info.numSpatialStreams = num_spatial_stream[i];
@@ -4841,8 +4802,8 @@ void AidlManager::notifyNanPeerScheduleUpdatedEvent(struct wpa_supplicant *wpa_s
 }
 
 void AidlManager::notifyNanCapabilitiesResponse(
-	const std::string ifname, const char16_t id, const NanStatus status,
-	const NanCapabilities capabilities)
+	const std::string ifname, const char16_t id, const nan_defs::NanStatus status,
+	const nan_defs::NanCapabilities capabilities)
 {
 	callWithEachNanIfaceCallback(
 		ifname,
@@ -4852,7 +4813,7 @@ void AidlManager::notifyNanCapabilitiesResponse(
 }
 
 void AidlManager::notifyNanConfigResponse(
-	const std::string iface_name, const char16_t id, const NanStatus status)
+	const std::string iface_name, const char16_t id, const nan_defs::NanStatus status)
 {
 	callWithEachNanIfaceCallback(
 		iface_name,
@@ -4862,7 +4823,7 @@ void AidlManager::notifyNanConfigResponse(
 }
 
 void AidlManager::notifyNanCreateDataInterfaceResponse(
-	const std::string iface_name, const char16_t id, const NanStatus status)
+	const std::string iface_name, const char16_t id, const nan_defs::NanStatus status)
 {
 	callWithEachNanIfaceCallback(
 		iface_name, std::bind(
@@ -4872,7 +4833,7 @@ void AidlManager::notifyNanCreateDataInterfaceResponse(
 }
 
 void AidlManager::notifyNanDeleteDataInterfaceResponse(
-	const std::string iface_name, const char16_t id, const NanStatus status)
+	const std::string iface_name, const char16_t id, const nan_defs::NanStatus status)
 {
 	callWithEachNanIfaceCallback(
 		iface_name, std::bind(
@@ -4882,7 +4843,7 @@ void AidlManager::notifyNanDeleteDataInterfaceResponse(
 }
 
 void AidlManager::notifyNanEnableResponse(
-	const std::string iface_name, const char16_t id, const NanStatus status)
+	const std::string iface_name, const char16_t id, const nan_defs::NanStatus status)
 {
 	callWithEachNanIfaceCallback(
 		iface_name,
@@ -4892,7 +4853,7 @@ void AidlManager::notifyNanEnableResponse(
 }
 
 void AidlManager::notifyNanDisableResponse(
-	const std::string iface_name, const char16_t id, const NanStatus status)
+	const std::string iface_name, const char16_t id, const nan_defs::NanStatus status)
 {
 	callWithEachNanIfaceCallback(
 		iface_name,
@@ -4902,7 +4863,7 @@ void AidlManager::notifyNanDisableResponse(
 }
 
 void AidlManager::notifyNanStartPublishResponse(
-	const std::string iface_name, const char16_t id, const NanStatus status,
+	const std::string iface_name, const char16_t id, const nan_defs::NanStatus status,
 	const int8_t session_id)
 {
 	callWithEachNanIfaceCallback(
@@ -4913,7 +4874,7 @@ void AidlManager::notifyNanStartPublishResponse(
 }
 
 void AidlManager::notifyNanStartSubscribeResponse(
-	const std::string iface_name, const char16_t id, const NanStatus status,
+	const std::string iface_name, const char16_t id, const nan_defs::NanStatus status,
 	const int8_t session_id)
 {
 	callWithEachNanIfaceCallback(
@@ -4924,7 +4885,7 @@ void AidlManager::notifyNanStartSubscribeResponse(
 }
 
 void AidlManager::notifyNanStopPublishResponse(
-	const std::string iface_name, const char16_t id, const NanStatus status)
+	const std::string iface_name, const char16_t id, const nan_defs::NanStatus status)
 {
 	callWithEachNanIfaceCallback(
 		iface_name,
@@ -4934,7 +4895,7 @@ void AidlManager::notifyNanStopPublishResponse(
 }
 
 void AidlManager::notifyNanStopSubscribeResponse(
-	const std::string iface_name, const char16_t id, const NanStatus status)
+	const std::string iface_name, const char16_t id, const nan_defs::NanStatus status)
 {
 	callWithEachNanIfaceCallback(
 		iface_name,
@@ -4944,7 +4905,7 @@ void AidlManager::notifyNanStopSubscribeResponse(
 }
 
 void AidlManager::notifyNanTransmitFollowupResponse(
-	const std::string iface_name, const char16_t id, const NanStatus status)
+	const std::string iface_name, const char16_t id, const nan_defs::NanStatus status)
 {
 	callWithEachNanIfaceCallback(
 		iface_name, std::bind(
@@ -4954,8 +4915,8 @@ void AidlManager::notifyNanTransmitFollowupResponse(
 }
 
 void AidlManager::notifyNanInitiateBootstrappingResponse(
-	const std::string iface_name, const char16_t id, const NanStatus status,
-	const int8_t bootstrapping_id)
+	const std::string iface_name, const char16_t id, const nan_defs::NanStatus status,
+	const int32_t bootstrapping_id)
 {
 	callWithEachNanIfaceCallback(
 		iface_name, std::bind(
@@ -4966,7 +4927,7 @@ void AidlManager::notifyNanInitiateBootstrappingResponse(
 }
 
 void AidlManager::notifyNanRespondToBootstrappingIndicationResponse(
-	const std::string iface_name, const char16_t id, const NanStatus status)
+	const std::string iface_name, const char16_t id, const nan_defs::NanStatus status)
 {
 	callWithEachNanIfaceCallback(
 		iface_name, std::bind(
@@ -4977,8 +4938,8 @@ void AidlManager::notifyNanRespondToBootstrappingIndicationResponse(
 }
 
 void AidlManager::notifyNanInitiatePairingResponse(
-	const std::string iface_name, const char16_t id, const NanStatus status,
-	const int8_t pairing_id)
+	const std::string iface_name, const char16_t id, const nan_defs::NanStatus status,
+	const int32_t pairing_id)
 {
 	callWithEachNanIfaceCallback(
 		iface_name, std::bind(
@@ -4989,7 +4950,7 @@ void AidlManager::notifyNanInitiatePairingResponse(
 }
 
 void AidlManager::notifyNanRespondToPairingIndicationResponse(
-	const std::string iface_name, const char16_t id, const NanStatus status)
+	const std::string iface_name, const char16_t id, const nan_defs::NanStatus status)
 {
 	callWithEachNanIfaceCallback(
 		iface_name, std::bind(
@@ -4998,8 +4959,9 @@ void AidlManager::notifyNanRespondToPairingIndicationResponse(
 			std::placeholders::_1, id, status
 		));
 }
+
 void AidlManager::notifyNanTerminatePairingResponse(
-	const std::string iface_name, const char16_t id, const NanStatus status)
+	const std::string iface_name, const char16_t id, const nan_defs::NanStatus status)
 {
 	callWithEachNanIfaceCallback(
 		iface_name, std::bind(
@@ -5008,9 +4970,10 @@ void AidlManager::notifyNanTerminatePairingResponse(
 			std::placeholders::_1, id, status
 		));
 }
+
 void AidlManager::notifyNanInitiateDataPathResponse(
-	const std::string iface_name, const char16_t id, const NanStatus status,
-	const int8_t ndp_id)
+	const std::string iface_name, const char16_t id, const nan_defs::NanStatus status,
+	const int32_t ndp_id)
 {
 	callWithEachNanIfaceCallback(
 		iface_name, std::bind(
@@ -5019,8 +4982,9 @@ void AidlManager::notifyNanInitiateDataPathResponse(
 			std::placeholders::_1, id, status, ndp_id
 		));
 }
+
 void AidlManager::notifyNanRespondToDataPathIndicationResponse(
-	const std::string iface_name, const char16_t id, const NanStatus status)
+	const std::string iface_name, const char16_t id, const nan_defs::NanStatus status)
 {
 	callWithEachNanIfaceCallback(
 		iface_name, std::bind(
@@ -5029,8 +4993,9 @@ void AidlManager::notifyNanRespondToDataPathIndicationResponse(
 			std::placeholders::_1, id, status
 		));
 }
+
 void AidlManager::notifyNanTerminateDataPathResponse(
-	const std::string iface_name, const char16_t id, const NanStatus status)
+	const std::string iface_name, const char16_t id, const nan_defs::NanStatus status)
 {
 	callWithEachNanIfaceCallback(
 		iface_name, std::bind(
@@ -5040,7 +5005,7 @@ void AidlManager::notifyNanTerminateDataPathResponse(
 		));
 }
 void AidlManager::notifyNanScheduleUpdateResponse(
-	const std::string iface_name, const char16_t id, const NanStatus status)
+	const std::string iface_name, const char16_t id, const nan_defs::NanStatus status)
 {
 	callWithEachNanIfaceCallback(
 		iface_name, std::bind(

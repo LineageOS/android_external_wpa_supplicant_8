@@ -13,6 +13,7 @@
 #include <aidl/android/hardware/wifi/supplicant/DebugLevel.h>
 #include <aidl/android/hardware/wifi/supplicant/IfaceInfo.h>
 #include <aidl/android/hardware/wifi/supplicant/ISupplicantCallback.h>
+#include <aidl/android/hardware/wifi/supplicant/ISupplicantNanIface.h>
 #include <aidl/android/hardware/wifi/supplicant/ISupplicantP2pIface.h>
 #include <aidl/android/hardware/wifi/supplicant/ISupplicantStaIface.h>
 
@@ -77,6 +78,11 @@ public:
 	::ndk::ScopedAStatus createRttController(
 		const std::string& in_ifaceName,
 		std::shared_ptr<ISupplicantWifiRttController>* _aidl_return) override;
+	::ndk::ScopedAStatus addNanInterface(
+		const std::string& in_ifName,
+		std::shared_ptr<ISupplicantNanIface>* _aidl_return) override;
+	::ndk::ScopedAStatus removeNanInterface(
+		const std::shared_ptr<ISupplicantNanIface>& in_iface) override;
 
 private:
 	// Corresponding worker functions for the AIDL methods.
