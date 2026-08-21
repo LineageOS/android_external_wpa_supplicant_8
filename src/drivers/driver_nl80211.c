@@ -2585,10 +2585,10 @@ static void nl80211_set_vendor_ops(struct wpa_driver_nl80211_data *drv)
 	}
 #ifdef ANDROID
 	/*
-	 * On Android emulator based targets the chip_vendor_id returned
+	 * On some Android targets, such as emulators, the chip_vendor_id returned
 	 * would be OUI_QCA, however in that case it should not map to
-	 * qca_vendor_ops, since emulator based target uses mac80211_hwsim.
-	 * Thus, fallback to using NULL as vendor_ops to use the earlier
+	 * qca_vendor_ops, since those targets use mac80211_hwsim.
+	 * Thus, fall back to using NULL as vendor_ops to use the earlier
 	 * dummy implementation.
 	 */
 	char board[PROP_VALUE_MAX];
@@ -2600,6 +2600,7 @@ static void nl80211_set_vendor_ops(struct wpa_driver_nl80211_data *drv)
 	    strncmp(board, "goldfish", 8) == 0 ||
 	    strncmp(board, "ranchu", 6) == 0 ||
 	    strncmp(board, "emu", 3) == 0 ||
+	    strncmp(board, "gambit", 6) == 0 ||
 	    strcmp(qemu, "1") == 0) {
 		wpa_printf(MSG_DEBUG,
 			"%s: emulator based target, setting drv->vendor_ops to NULL",
@@ -4028,7 +4029,6 @@ static int wpa_ver_supported(struct wpa_driver_nl80211_data *drv,
 		} else {
 			ver |= NL80211_WPA_VERSION_2;
 		}
-		
 	}
 
 	return ver;

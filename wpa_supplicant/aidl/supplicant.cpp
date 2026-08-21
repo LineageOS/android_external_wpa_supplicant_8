@@ -739,6 +739,21 @@ Supplicant::createRttControllerInternal(const std::string &ifaceName)
 	return {rtt_controller, ndk::ScopedAStatus::ok()};
 }
 
+::ndk::ScopedAStatus Supplicant::addNanInterface(
+	const std::string& /* in_ifName */,
+	std::shared_ptr<ISupplicantNanIface>* /* _aidl_return */)
+{
+	// TODO: Add implementation
+	return createStatus(SupplicantStatusCode::FAILURE_UNSUPPORTED);
+}
+
+::ndk::ScopedAStatus Supplicant::removeNanInterface(
+	const std::shared_ptr<ISupplicantNanIface>& /* in_iface */)
+{
+	// TODO: Add implementation
+	return createStatus(SupplicantStatusCode::FAILURE_UNSUPPORTED);
+}
+
 
 }  // namespace supplicant
 }  // namespace wifi
