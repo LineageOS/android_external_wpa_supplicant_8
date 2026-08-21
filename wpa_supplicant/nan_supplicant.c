@@ -913,6 +913,14 @@ static int wpas_nan_get_chans_cb(void *ctx, u8 map_id,
 		const struct oper_class_map *o = &global_op_class[op];
 		int c;
 
+		/* Allow only 2.4 GHz channels if driver does not support dual-band NAN */
+		if (!(wpa_s->nan_capa.drv_flags &
+		      WPA_DRIVER_FLAGS_NAN_SUPPORT_DUAL_BAND) ||
+		    !wpa_s->nan_cluster_config.dual_band) {
+			if (o->mode != HOSTAPD_MODE_IEEE80211G)
+				continue;
+		}
+
 		 /* Don't support 80+, 6 GHz, etc. yet */
 		if (o->op_class > 129)
 			continue;
@@ -4764,12 +4772,19 @@ wpas_nan_de_discovery_result(void *ctx, struct nan_discovery_result *res,
 		params.burst_size = DEFAULT_NAN_FTM_BURST_SIZE;
 		params.freq = res->ranging_freq;
 		if (params.freq == 0) {
-			if (wpas_nan_is_freq_allowed(wpa_s, 5745)) {
-				params.freq = 5745;
-				params.bw = 20;
-			} else if (wpas_nan_is_freq_allowed(wpa_s, 5220)) {
-				params.freq = 5220;
-				params.bw = 20;
+			if ((wpa_s->nan_capa.drv_flags &
+			     WPA_DRIVER_FLAGS_NAN_SUPPORT_DUAL_BAND) &&
+			    wpa_s->nan_cluster_config.dual_band) {
+				if (wpas_nan_is_freq_allowed(wpa_s, 5745)) {
+					params.freq = 5745;
+					params.bw = 20;
+				} else if (wpas_nan_is_freq_allowed(wpa_s, 5220)) {
+					params.freq = 5220;
+					params.bw = 20;
+				} else {
+					params.freq = 2437;
+					params.bw = 20;
+				}
 			} else {
 				params.freq = 2437;
 				params.bw = 20;

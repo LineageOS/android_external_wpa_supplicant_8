@@ -141,40 +141,42 @@ int nan_ranging_negotiate_committed_range_schedule(struct nan_data *nan,
 	wpa_printf(MSG_DEBUG, "NAN: Negotiating CRS with peer " MACSTR, MAC2STR(peer->nmi_addr));
 
 	if (local_sched->n_chans > 0) {
-		/* First pass: prefer 5 GHz (Op Class 128) */
-		for (i = 0; i < local_sched->n_chans; i++) {
-			struct nan_chan_schedule *local_chan = &local_sched->chans[i];
-			if (nan_get_chan_bm(nan, &local_chan->chan, &local_op_class,
-					&local_chan_bm, &local_pri_chan_bm) != 0)
-				continue;
-
-			if (local_op_class != 128)
-				continue;
-
-			dl_list_for_each(peer_entry, peer_avail, struct nan_avail_entry, list) {
-				if (peer_entry->band_chan_type != NAN_TYPE_CHANNEL)
+		/* First pass: prefer 5 GHz (Op Class 128) if 5 GHz band is supported */
+		if (nan->cfg->dev_capa.supported_bands & NAN_DEV_CAPA_SBAND_5G) {
+			for (i = 0; i < local_sched->n_chans; i++) {
+				struct nan_chan_schedule *local_chan = &local_sched->chans[i];
+				if (nan_get_chan_bm(nan, &local_chan->chan, &local_op_class,
+						&local_chan_bm, &local_pri_chan_bm) != 0)
 					continue;
 
-				for (k = 0; k < peer_entry->n_band_chan; k++) {
-					struct nan_chan_entry *peer_chan = &peer_entry->band_chan[k].u.chan;
-					if (peer_chan->op_class == local_op_class &&
-					    (le_to_host16(peer_chan->chan_bitmap) & local_chan_bm)) {
-						if (nan_intersect_time_bitmap(&peer_entry->tbm,
-								&local_chan->committed, &intersected_tbm) ||
-						    nan_intersect_time_bitmap(&peer_entry->tbm,
-								&local_chan->conditional, &intersected_tbm)) {
-							chosen_local_chan = local_chan;
-							chosen_peer_entry = peer_entry;
-							found = true;
-							break;
+				if (local_op_class != 128)
+					continue;
+
+				dl_list_for_each(peer_entry, peer_avail, struct nan_avail_entry, list) {
+					if (peer_entry->band_chan_type != NAN_TYPE_CHANNEL)
+						continue;
+
+					for (k = 0; k < peer_entry->n_band_chan; k++) {
+						struct nan_chan_entry *peer_chan = &peer_entry->band_chan[k].u.chan;
+						if (peer_chan->op_class == local_op_class &&
+						    (le_to_host16(peer_chan->chan_bitmap) & local_chan_bm)) {
+							if (nan_intersect_time_bitmap(&peer_entry->tbm,
+									&local_chan->committed, &intersected_tbm) ||
+							    nan_intersect_time_bitmap(&peer_entry->tbm,
+									&local_chan->conditional, &intersected_tbm)) {
+								chosen_local_chan = local_chan;
+								chosen_peer_entry = peer_entry;
+								found = true;
+								break;
+							}
 						}
 					}
+					if (found)
+						break;
 				}
 				if (found)
 					break;
 			}
-			if (found)
-				break;
 		}
 
 		/* Second pass: fallback to 2.4 GHz (Op Class 81) */
@@ -234,83 +236,85 @@ int nan_ranging_negotiate_committed_range_schedule(struct nan_data *nan,
 					   i, chans.chans[i].op_class, chans.chans[i].channel);
 			}
 
-			/* First pass: prefer 5 GHz (Op Class 128) */
-			dl_list_for_each(peer_entry, peer_avail, struct nan_avail_entry, list) {
-				wpa_printf(MSG_DEBUG, "NAN: peer_entry: band_chan_type=%u, n_band_chan=%u",
-					   peer_entry->band_chan_type, peer_entry->n_band_chan);
-				if (peer_entry->band_chan_type != NAN_TYPE_CHANNEL)
-					continue;
-
-				for (k = 0; k < peer_entry->n_band_chan; k++) {
-					struct nan_chan_entry *peer_chan = &peer_entry->band_chan[k].u.chan;
-					const struct oper_class_map *op;
-					u16 chan_bitmap;
-					int bit_idx;
-
-					wpa_printf(MSG_DEBUG, "NAN: peer_chan[%d]: op_class=%u chan_bitmap=0x%x",
-						   k, peer_chan->op_class, le_to_host16(peer_chan->chan_bitmap));
-					if (peer_chan->op_class != 128)
+			/* First pass: prefer 5 GHz (Op Class 128) if 5 GHz band is supported */
+			if (nan->cfg->dev_capa.supported_bands & NAN_DEV_CAPA_SBAND_5G) {
+				dl_list_for_each(peer_entry, peer_avail, struct nan_avail_entry, list) {
+					wpa_printf(MSG_DEBUG, "NAN: peer_entry: band_chan_type=%u, n_band_chan=%u",
+						   peer_entry->band_chan_type, peer_entry->n_band_chan);
+					if (peer_entry->band_chan_type != NAN_TYPE_CHANNEL)
 						continue;
 
-					op = get_oper_class(NULL, peer_chan->op_class);
-					if (!op)
-						continue;
-					chan_bitmap = le_to_host16(peer_chan->chan_bitmap);
-					for (bit_idx = 0; bit_idx < 16; bit_idx++) {
-						if (!(chan_bitmap & (1 << bit_idx)))
-							continue;
-						u8 chan_id = op_class_idx_to_chan(op, bit_idx);
-						if (!chan_id)
-							continue;
-						int freq = ieee80211_chan_to_freq(NULL, peer_chan->op_class, chan_id);
-						if (freq < 0)
+					for (k = 0; k < peer_entry->n_band_chan; k++) {
+						struct nan_chan_entry *peer_chan = &peer_entry->band_chan[k].u.chan;
+						const struct oper_class_map *op;
+						u16 chan_bitmap;
+						int bit_idx;
+
+						wpa_printf(MSG_DEBUG, "NAN: peer_chan[%d]: op_class=%u chan_bitmap=0x%x",
+							   k, peer_chan->op_class, le_to_host16(peer_chan->chan_bitmap));
+						if (peer_chan->op_class != 128)
 							continue;
 
-						wpa_printf(MSG_DEBUG, "NAN: Check freq %d", freq);
-						if (is_freq_in_channels(&chans, freq)) {
-							wpa_printf(MSG_DEBUG, "NAN: Matched allowed freq %d", freq);
-							if (peer_entry->tbm.len == 0) {
-								wpa_printf(MSG_DEBUG,
-									"NAN: Peer TBM is empty, using default always-awake");
-								os_memset(&intersected_tbm, 0, sizeof(intersected_tbm));
-								intersected_tbm.len = 1;
-								intersected_tbm.bitmap[0] = 0xFF;
-								intersected_tbm.period = 1;
-							} else {
-								intersected_tbm = peer_entry->tbm;
-							}
-							os_memset(&dummy_local_chan, 0, sizeof(dummy_local_chan));
-							dummy_local_chan.chan.freq = freq;
-							dummy_local_chan.chan.center_freq1 = freq;
-							int bw = op_class_to_bandwidth(peer_chan->op_class);
-							dummy_local_chan.chan.bandwidth = bw;
-							dummy_local_chan.chan.center_freq1 = freq;
-							if (bw == 80) {
-								int pri_idx = ffs(peer_chan->pri_chan_bitmap) - 1;
-								if (pri_idx >= 0 && pri_idx < 4) {
-									dummy_local_chan.chan.freq = freq - 30 + (pri_idx * 20);
+						op = get_oper_class(NULL, peer_chan->op_class);
+						if (!op)
+							continue;
+						chan_bitmap = le_to_host16(peer_chan->chan_bitmap);
+						for (bit_idx = 0; bit_idx < 16; bit_idx++) {
+							if (!(chan_bitmap & (1 << bit_idx)))
+								continue;
+							u8 chan_id = op_class_idx_to_chan(op, bit_idx);
+							if (!chan_id)
+								continue;
+							int freq = ieee80211_chan_to_freq(NULL, peer_chan->op_class, chan_id);
+							if (freq < 0)
+								continue;
+
+							wpa_printf(MSG_DEBUG, "NAN: Check freq %d", freq);
+							if (is_freq_in_channels(&chans, freq)) {
+								wpa_printf(MSG_DEBUG, "NAN: Matched allowed freq %d", freq);
+								if (peer_entry->tbm.len == 0) {
+									wpa_printf(MSG_DEBUG,
+										"NAN: Peer TBM is empty, using default always-awake");
+									os_memset(&intersected_tbm, 0, sizeof(intersected_tbm));
+									intersected_tbm.len = 1;
+									intersected_tbm.bitmap[0] = 0xFF;
+									intersected_tbm.period = 1;
 								} else {
-									dummy_local_chan.chan.freq = freq - 30; // Fallback
+									intersected_tbm = peer_entry->tbm;
 								}
-							} else if (bw == 160) {
-								int pri_idx = ffs(peer_chan->pri_chan_bitmap) - 1;
-								if (pri_idx >= 0 && pri_idx < 8) {
-									dummy_local_chan.chan.freq = freq - 70 + (pri_idx * 20);
-								} else {
-									dummy_local_chan.chan.freq = freq - 70; // Fallback
+								os_memset(&dummy_local_chan, 0, sizeof(dummy_local_chan));
+								dummy_local_chan.chan.freq = freq;
+								dummy_local_chan.chan.center_freq1 = freq;
+								int bw = op_class_to_bandwidth(peer_chan->op_class);
+								dummy_local_chan.chan.bandwidth = bw;
+								dummy_local_chan.chan.center_freq1 = freq;
+								if (bw == 80) {
+									int pri_idx = ffs(peer_chan->pri_chan_bitmap) - 1;
+									if (pri_idx >= 0 && pri_idx < 4) {
+										dummy_local_chan.chan.freq = freq - 30 + (pri_idx * 20);
+									} else {
+										dummy_local_chan.chan.freq = freq - 30; // Fallback
+									}
+								} else if (bw == 160) {
+									int pri_idx = ffs(peer_chan->pri_chan_bitmap) - 1;
+									if (pri_idx >= 0 && pri_idx < 8) {
+										dummy_local_chan.chan.freq = freq - 70 + (pri_idx * 20);
+									} else {
+										dummy_local_chan.chan.freq = freq - 70; // Fallback
+									}
 								}
+								chosen_local_chan = &dummy_local_chan;
+								chosen_peer_entry = peer_entry;
+								found = true;
+								break;
 							}
-							chosen_local_chan = &dummy_local_chan;
-							chosen_peer_entry = peer_entry;
-							found = true;
-							break;
 						}
+						if (found)
+							break;
 					}
 					if (found)
 						break;
 				}
-				if (found)
-					break;
 			}
 
 			/* Second pass: fallback to 2.4 GHz (Op Class 81) */
@@ -749,6 +753,7 @@ int nan_range_request(struct nan_data *nan, const u8 *peer_addr,
 	struct nan_peer *peer;
 	struct nan_schedule *sched = &nan->sched;
 	struct nan_sched_chan dummy_chan;
+	size_t sched_idx = 0;
 	int i;
 	bool freq_found = false;
 
@@ -757,9 +762,19 @@ int nan_range_request(struct nan_data *nan, const u8 *peer_addr,
 
 	if (params->freq == 0) {
 		if (sched->n_chans > 0) {
-			params->freq = sched->chans[0].chan.freq;
-			params->bw = sched->chans[0].chan.bandwidth;
-			if (nan_get_chan_info(nan, &sched->chans[0].chan,
+			if (!(nan->cfg->dev_capa.supported_bands &
+			      NAN_DEV_CAPA_SBAND_5G)) {
+				for (i = 0; i < sched->n_chans; i++) {
+					if (sched->chans[i].chan.freq < 3000) {
+						sched_idx = i;
+						break;
+					}
+				}
+			}
+			params->freq = sched->chans[sched_idx].chan.freq;
+			params->bw = sched->chans[sched_idx].chan.bandwidth;
+			if (nan_get_chan_info(nan,
+					      &sched->chans[sched_idx].chan,
 					      &params->op_class,
 					      &params->channel) != 0) {
 				wpa_printf(MSG_DEBUG,
