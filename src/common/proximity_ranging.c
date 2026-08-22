@@ -1954,8 +1954,10 @@ static int pr_pasn_initialize(struct pr_data *pr, struct pr_device *dev,
 
 	/* As specified in Proximity Ranging Implementation Considerations for
 	 * P2P Operation D1.8, EDCA based ranging is only supported with
-	 * unauthenticated mode PASN with DH group 19. */
-	if (((pr->cfg->pasn_type & 0xc) && (dev->pr_caps.pasn_type & 0xc)) &&
+	 * unauthenticated mode PASN with DH group 19. Also default to group 19
+	 * for OOB discovery where peer capabilities are not known in advance. */
+	if (dev->discovery_type != PR_DISCOVERY_TYPE_OOB &&
+	    ((pr->cfg->pasn_type & 0xc) && (dev->pr_caps.pasn_type & 0xc)) &&
 	    ranging_type != PR_EDCA_BASED_RANGING) {
 		pasn->group = 20;
 		pasn->cipher = WPA_CIPHER_GCMP_256;
@@ -2011,7 +2013,11 @@ static int pr_pasn_initialize(struct pr_data *pr, struct pr_device *dev,
 		pasn->akmp = WPA_KEY_MGMT_PASN;
 	}
 
-	pasn->rsn_pairwise = pasn->cipher;
+	if (dev->discovery_type == PR_DISCOVERY_TYPE_OOB &&
+	    dev->pasn_role == PR_ROLE_PASN_RESPONDER)
+		pasn->rsn_pairwise = WPA_CIPHER_CCMP | WPA_CIPHER_GCMP_256;
+	else
+		pasn->rsn_pairwise = pasn->cipher;
 	pasn->wpa_key_mgmt = pasn->akmp;
 
 	rsnxe = pr_pasn_generate_rsnxe(pr, pasn->akmp);
