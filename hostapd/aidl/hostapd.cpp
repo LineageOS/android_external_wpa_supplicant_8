@@ -629,16 +629,24 @@ std::string CreateHostapdConfig(
 			if (iface_params.usesMlo) {
 				eht_params_as_string += StringPrintf(
 					"mld_addr=%s\n"
-					"mld_ap=1",
+					"mld_ap=1\n",
 					interface_mac_addr.c_str());
 			} else {
 				eht_params_as_string += StringPrintf(
 					"bssid=%s\n"
-					"mld_ap=1",
+					"mld_ap=1\n",
 					interface_mac_addr.c_str());
             }
 		}
-		/* TODO set eht_su_beamformer, eht_su_beamformee, eht_mu_beamformer */
+		if (areAidlServiceAndClientAtLeastVersion(4)) {
+			eht_params_as_string += StringPrintf(
+				"eht_su_beamformer=%d\n"
+				"eht_su_beamformee=%d\n"
+				"eht_mu_beamformer=%d\n",
+				iface_params.hwModeParams.enableEhtSingleUserBeamformer ? 1 : 0,
+				iface_params.hwModeParams.enableEhtSingleUserBeamformee ? 1 : 0,
+				iface_params.hwModeParams.enableEhtMultiUserBeamformer ? 1 : 0);
+		}
 	} else {
 		eht_params_as_string = "ieee80211be=0";
 	}

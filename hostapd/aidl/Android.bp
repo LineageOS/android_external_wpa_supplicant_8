@@ -31,7 +31,7 @@ cc_library_static {
     defaults: ["hostapd_cflags_defaults"],
     soc_specific: true,
     shared_libs: [
-        "android.hardware.wifi.hostapd-V3-ndk",
+        "android.hardware.wifi.hostapd-V4-ndk",
         "libbinder_ndk",
         "libbase",
         "libutils",
