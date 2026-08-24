@@ -8054,10 +8054,20 @@ static void connect_ext_feature_set(u8 *features,
 static int nl80211_connect_ext(struct i802_bss *bss,
 			       struct wpa_driver_associate_params *params)
 {
-#ifdef CONFIG_DRIVER_NL80211_QCA
+#if defined(CONFIG_DRIVER_NL80211_QCA)
 	struct nl_msg *msg;
 	struct nlattr *attr;
+#endif /* CONFIG_DRIVER_NL80211_QCA */
+#if defined(CONFIG_DRIVER_NL80211_QCA) || defined(CONFIG_DRIVER_NL80211_UNISOC)
 	struct wpa_driver_nl80211_data *drv = bss->drv;
+#endif /* CONFIG_DRIVER_NL80211_QCA || CONFIG_DRIVER_NL80211_UNISOC */
+
+#ifdef CONFIG_DRIVER_NL80211_UNISOC
+	if (drv->chip_vendor_id == OUI_UNISOC)
+		return nl80211_unisoc_connect_ext(bss, params);
+#endif /* CONFIG_DRIVER_NL80211_UNISOC */
+
+#ifdef CONFIG_DRIVER_NL80211_QCA
 	u8 features[(NUM_QCA_CONNECT_EXT_FEATURES + 7) / 8] = {};
 
 	if (drv->chip_vendor_id != OUI_QCA) {
