@@ -562,7 +562,7 @@ bool NanIface::isValid()
 
 		if (!wpa_supplicant_add_iface(wpa_global, &iface_params, wpa_s)) {
 			wpa_printf(MSG_ERROR, "Failed to add NAN data iface");
-			wpa_drv_if_remove(wpa_s, WPA_IF_NAN, ifaceName.c_str());
+			wpa_drv_if_remove(wpa_s, WPA_IF_NAN_DATA, ifaceName.c_str());
 			aidl_manager->notifyNanCreateDataInterfaceResponse(ifname, cmdId, nan_status);
 			return;
 		}

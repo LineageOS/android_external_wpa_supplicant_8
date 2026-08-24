@@ -70,11 +70,19 @@ bool MainlineSupplicant::isValid() {
 	}
 
 	std::string nan_iface_name = in_ifaceName.substr(0, pos);
+	std::string primary_iface_name = in_ifaceName.substr(pos + 1);
 	struct wpa_supplicant* wpa_s =
 		wpa_supplicant_get_iface(wpa_global_, nan_iface_name.c_str());
 	if (!wpa_s) {
 		wpa_printf(MSG_ERROR, "Interface %s does not exist",
 			nan_iface_name.c_str());
+		return createStatus(SupplicantStatusCode::FAILURE_IFACE_UNKNOWN);
+	}
+	struct wpa_supplicant* primary_wpa_s =
+		wpa_supplicant_get_iface(wpa_global_, primary_iface_name.c_str());
+	if (!primary_wpa_s) {
+		wpa_printf(MSG_ERROR, "Primary interface %s does not exist",
+			primary_iface_name.c_str());
 		return createStatus(SupplicantStatusCode::FAILURE_IFACE_UNKNOWN);
 	}
 
@@ -85,6 +93,10 @@ bool MainlineSupplicant::isValid() {
 	}
 
 	active_nan_ifaces_.erase(nan_iface_name);
+	if (wpa_drv_if_remove(primary_wpa_s, WPA_IF_NAN, nan_iface_name.c_str())) {
+		wpa_printf(MSG_ERROR, "Failed to remove NAN iface %s in WPA driver",
+			nan_iface_name.c_str());
+	}
 
 	wpa_printf(MSG_INFO, "Interface %s was removed successfully",
 		nan_iface_name.c_str());
