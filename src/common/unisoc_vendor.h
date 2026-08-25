@@ -31,6 +31,10 @@
  *     are encoded in UNISOC_VENDOR_ATTR_FEATURE_FLAGS
  * @UNISOC_NL80211_VENDOR_SUBCMD_GET_PREFERRED_FREQ_LIST: Command to get P2P prefered
  *     frequency list
+ * @UNISOC_NL80211_VENDOR_SUBCMD_CONNECT_EXT: indicate additional information to be
+ *     considered for the subsequent (re)association request attempts with %NL80211_CMD_CONNECT
+ *     or entire duration of the connection established including the roams triggered by the
+ *     driver internally due to other vendor interfaces/driver internal logic
  */
 enum unisoc_nl80211_vendor_subcmds {
 	UNISOC_NL80211_VENDOR_SUBCMD_UNSPEC = 0,
@@ -39,6 +43,7 @@ enum unisoc_nl80211_vendor_subcmds {
 	UNISOC_NL80211_VENDOR_SUBCMD_DO_ACS = 54,
 	UNISOC_NL80211_VENDOR_SUBCMD_GET_FEATURES = 55,
 	UNISOC_NL80211_VENDOR_SUBCMD_GET_PREFERRED_FREQ_LIST = 103,
+	UNISOC_NL80211_VENDOR_SUBCMD_CONNECT_EXT = 250,
 	UNISOC_NL80211_VENDOR_SUBCMD_AFTER_LAST,
 	UNISOC_NL80211_VENDOR_SUBCMD_MAX = UNISOC_NL80211_VENDOR_SUBCMD_AFTER_LAST - 1,
 };
@@ -173,6 +178,40 @@ enum unisoc_vendor_features {
 	/* keep last */
 	UNISOC_VENDOR_FEATURE_LAST,
 	UNISOC_VENDOR_FEATURE_MAX = UNISOC_VENDOR_FEATURE_LAST - 1
+};
+
+/**
+ * enum unisoc_connect_ext_features - Feature flags
+ *
+ * @UNISOC_CONNECT_EXT_FEATURE_RSNO: This indicates supplicant support for RSN overriding.
+ * The driver/firmware shall enable RSN overriding in the (re)association attempts only
+ * if this flag is indicated.
+ */
+enum unisoc_connect_ext_features {
+	UNISOC_CONNECT_EXT_FEATURE_RSNO = 0,
+	/* keep last */
+	UNISOC_CONNECT_EXT_FEATURE_LAST,
+	UNISOC_CONNECT_EXT_FEATURE_MAX = UNISOC_CONNECT_EXT_FEATURE_LAST -1
+};
+
+/**
+ * enum unisoc_vendor_attr_connect_ext: Attributes used by vendor command
+ * UNISOC_NL80211_VENDOR_SUBCMD_CONNECT_EXT
+ *
+ * @UNISOC_VENDOR_ATTR_CONNECT_EXT_FEATURES: a byte array by bit index with the first
+ * byte being the least significant one and the last one being the most significant one
+ * @UNISOC_VENDOR_ATTR_CONNECT_EXT_ALLOWED_BSSIDS: indicate allowed BSSIDs for association.
+ * This configuration stays in effect only for the current connection request and for the
+ * next connect request if there is no connection currently
+ */
+enum unisoc_vendor_attr_connect_ext {
+	UNISOC_VENDOR_ATTR_CONNECT_EXT_INVALID = 0,
+	UNISOC_VENDOR_ATTR_CONNECT_EXT_FEATURES = 1,
+	UNISOC_VENDOR_ATTR_CONNECT_EXT_ALLOWED_BSSIDS = 2,
+
+	/* keep last */
+	UNISOC_VENDOR_ATTR_CONNECT_EXT_LAST,
+	UNISOC_VENDOR_ATTR_CONNECT_EXT_MAX = UNISOC_VENDOR_ATTR_CONNECT_EXT_LAST - 1,
 };
 
 #endif /* UNISOC_VENDOR_H */

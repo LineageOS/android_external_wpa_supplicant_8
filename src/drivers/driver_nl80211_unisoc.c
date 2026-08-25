@@ -700,3 +700,76 @@ void nl80211_unisoc_get_features(struct wpa_driver_nl80211_data *drv)
 	}
 	os_free(info.flags);
 }
+
+
+static void unisoc_connect_ext_feature_set(u8 *features,
+				    enum unisoc_connect_ext_features idx)
+{
+	u8 *idx_byte;
+	if (idx < 0 || idx > UNISOC_CONNECT_EXT_FEATURE_MAX || !features)
+		return;
+	idx_byte = &features[idx / 8];
+	*idx_byte |= BIT(idx % 8);
+}
+
+
+int nl80211_unisoc_connect_ext(struct i802_bss *bss,
+			       struct wpa_driver_associate_params *params)
+{
+	struct nl_msg *msg;
+	struct nlattr *attr;
+	struct wpa_driver_nl80211_data *drv = bss->drv;
+	u8 features[(UNISOC_CONNECT_EXT_FEATURE_MAX + 8) / 8] = {0};
+
+	if (!drv->connect_ext_vendor_cmd_avail)
+		return -1;
+
+	wpa_printf(MSG_DEBUG, "nl80211: Connect_ext (ifindex=%d)", bss->ifindex);
+
+	if (!(msg = nl80211_bss_msg(bss, 0, NL80211_CMD_VENDOR)) ||
+	    nla_put_u32(msg, NL80211_ATTR_VENDOR_ID, drv->chip_vendor_id) ||
+	    nla_put_u32(msg, NL80211_ATTR_VENDOR_SUBCMD,
+			UNISOC_NL80211_VENDOR_SUBCMD_CONNECT_EXT))
+		goto fail;
+
+	attr = nla_nest_start(msg, NL80211_ATTR_VENDOR_DATA);
+	if (!attr)
+		goto fail;
+
+	if (params->rsn_overriding) {
+		wpa_printf(MSG_DEBUG, "UNISOC - RSN overriding");
+		unisoc_connect_ext_feature_set(features, UNISOC_CONNECT_EXT_FEATURE_RSNO);
+	}
+
+	if (nla_put(msg, UNISOC_VENDOR_ATTR_CONNECT_EXT_FEATURES,
+		    sizeof(features), features))
+		goto fail;
+
+	if (params->bssid_filter && params->bssid_filter_count) {
+		struct nlattr *bssid_list;
+		unsigned int i;
+
+		bssid_list = nla_nest_start(
+			msg, UNISOC_VENDOR_ATTR_CONNECT_EXT_ALLOWED_BSSIDS);
+		if (!bssid_list)
+			goto fail;
+
+		for (i = 0; i < params->bssid_filter_count; i++) {
+			wpa_printf(MSG_DEBUG, "- bssid_filter[%d]=" MACSTR, i,
+				   MAC2STR(&params->bssid_filter[i * ETH_ALEN]));
+			if (nla_put(msg, i + 1, ETH_ALEN,
+				    &params->bssid_filter[i * ETH_ALEN]))
+				goto fail;
+		}
+
+		nla_nest_end(msg, bssid_list);
+	}
+
+	nla_nest_end(msg, attr);
+
+	return send_and_recv_cmd(drv, msg);
+
+fail:
+	nlmsg_free(msg);
+	return -1;
+}

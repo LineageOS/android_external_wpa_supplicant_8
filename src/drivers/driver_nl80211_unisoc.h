@@ -27,4 +27,6 @@ int nl80211_unisoc_set_td_policy(void *priv, u32 td_policy);
 int nl80211_unisoc_key_mgmt_set_key(struct wpa_driver_nl80211_data *drv,
 				      const u8 *key, size_t key_len);
 void nl80211_unisoc_get_features(struct wpa_driver_nl80211_data *drv);
+int nl80211_unisoc_connect_ext(struct i802_bss *bss,
+			       struct wpa_driver_associate_params *params);
 #endif /* DRIVER_NL80211_UNISOC_H */
