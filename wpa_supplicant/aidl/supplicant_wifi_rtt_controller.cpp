@@ -41,6 +41,7 @@ constexpr int32_t kMaxNumPeersPerRangingSession = 1;
 constexpr u8 kDefaultAvailabilityWindowMs = 160;
 
 int SupplicantWifiRttController::current_cmd_id_ = -1;
+std::string SupplicantWifiRttController::current_cmd_ifname_ = "";
 
 std::shared_ptr<SupplicantWifiRttController> SupplicantWifiRttController::create(
 	struct wpa_global* wpa_global, const char* ifname)
@@ -64,6 +65,7 @@ void SupplicantWifiRttController::invalidate()
 	wpa_global_ = nullptr;
 	is_valid_ = false;
 	current_cmd_id_ = -1;
+	current_cmd_ifname_.clear();
 }
 
 bool SupplicantWifiRttController::isValid() { return is_valid_; }
@@ -181,6 +183,9 @@ int SupplicantWifiRttController::getCurrentCmdId()
 void SupplicantWifiRttController::setCurrentCmdId(int cmdId)
 {
 	current_cmd_id_ = cmdId;
+	if (cmdId == -1) {
+		current_cmd_ifname_.clear();
+	}
 }
 
 // Internal implementations
@@ -201,10 +206,24 @@ SupplicantWifiRttController::getCapabilitiesInternal()
 	}
 
 	RttCapabilities capabilities;
-	// TODO(b/545905331): check `wpa_s->conf->nan_ranging_supported` for
-	// aware request based ranging capability, and assign AWARE_RANGING to
-	// supportedRangingTypes.
-	if (wpa_global_->pr != nullptr && wpa_global_->pr->cfg != nullptr) {
+	capabilities.supportedRangingTypes = 0;
+
+	bool nan_ranging = ((wpa_s->drv_flags2 & WPA_DRIVER_FLAGS2_SUPPORT_NAN) &&
+						(wpa_s->driver->start_peer_measurement != nullptr) &&
+						(wpa_s->conf->nan_ranging_supported));
+
+	wpa_printf(MSG_DEBUG, "drv_flag:0x%llx start_peer:%p nan_ranging_supported:%d nan_ranging:%d",
+				(unsigned long long) wpa_s->drv_flags2,
+				wpa_s->driver->start_peer_measurement,
+				wpa_s->conf->nan_ranging_supported, nan_ranging);
+
+	if (nan_ranging) {
+		capabilities.supportedRangingTypes |=
+			RttCapabilities::SupportedRangingTypeMask::AWARE_RANGING;
+	}
+
+	if (wpa_global_->pr != nullptr && wpa_global_->pr->cfg != nullptr &&
+	    capa.ranging_type.pd_support) {
 		capabilities.supportedRangingTypes |=
 			RttCapabilities::SupportedRangingTypeMask::PROXIMITY_RANGING;
 		capabilities.prDeviceInfo.emplace();
@@ -218,7 +237,7 @@ SupplicantWifiRttController::getCapabilitiesInternal()
 		capabilities.prDeviceInfo->minAllowedRangingIntervalNtbMs =
 			wpa_global_->pr->cfg->ntb_min_ranging_interval;
 		// MAC randomization is set to true by default, since mac_randomization flag is not advertised
-		// to shim layer. If mac randomizationn on connected STA is not supported, the raning request
+		// to shim layer. If mac randomization on connected STA is not supported, the ranging request
 		// will fail at wdev creation.
 		capabilities.prDeviceInfo->isConnectedMacRandomizationSupported = true;
 		capabilities.prDeviceInfo->isConcurrentIStaRStaOperationSupported =
@@ -259,6 +278,8 @@ SupplicantWifiRttController::getCapabilitiesInternal()
 		capabilities.prDeviceInfo->protocolInfo->maxNumRxAntennas =
 			wpa_global_->pr->cfg->max_rx_antenna;
 	}
+	wpa_printf(MSG_DEBUG, "capabilities.supportedRangingTypes:%d",
+		capabilities.supportedRangingTypes);
 	return {capabilities, ndk::ScopedAStatus::ok()};
 }
 
@@ -430,121 +451,156 @@ ndk::ScopedAStatus SupplicantWifiRttController::rangeRequestInternal(
 	}
 
 	if (validateRttConfig(rttConfigs) < 0) {
-		wpa_printf(MSG_ERROR, "Validation of RttConfig faiiled");
+		wpa_printf(MSG_ERROR, "Validation of RttConfig failed");
 		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
 	}
 
 	const RttConfig& rttConfig = rttConfigs[0];
 
-	if (rttConfig.peer == RttConfig::RttPeerType::AWARE) {
-		// TODO(b/503629258): Assign Aware RTT ranging parameters and trigger ranging
-		// in core supplicant / driver.
-		wpa_printf(MSG_DEBUG, "Aware RTT rangeRequest received for cmdId=%d", cmdId);
-		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
-	}
-
-	current_cmd_id_ = cmdId;
-
 	struct pr_pasn_ranging_params params;
-	const ProximityRangingConfig& pdConfig = rttConfig.pdConfig.value();
-	const RttSecureConfig& secureConfig = rttConfig.secureConfig.value();
-	std::copy(rttConfig.addr.begin(), rttConfig.addr.end(),
-		params.peer_addr);
-	params.ranging_type = convertRttTypeToRangingType(rttConfig.type,
-		secureConfig.enableSecureHeLtf);
-	if (params.ranging_type == 0) {
-		wpa_printf(MSG_ERROR, "Invalid RttType in RttConfig");
-		return createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID);
-	}
-	if (pdConfig.rangingServiceRole == ProximityRangingConfig::RangingServiceRole::SEEKER) {
-		if (pdConfig.preferredRangingMeasurementRole ==
-				ProximityRangingConfig::RangingMeasurementRole::UNKNOWN) {
-			params.ranging_role = PR_ISTA_SUPPORT;
-			// Default set ISTA role for seeker if measurement role is not specified
-		} else {
-			params.ranging_role = pdConfig.preferredRangingMeasurementRole ==
-				ProximityRangingConfig::RangingMeasurementRole::INITIATOR_STA
-			 ? PR_ISTA_SUPPORT : PR_RSTA_SUPPORT;
+	os_memset(&params, 0, sizeof(params));
+	std::copy(rttConfig.addr.begin(), rttConfig.addr.end(), params.peer_addr);
+
+	struct wpa_supplicant* target_wpa_s = wpa_s;
+
+	if (rttConfig.peer == RttConfig::RttPeerType::AWARE) {
+		wpa_printf(MSG_DEBUG, "Aware RTT rangeRequest received for cmdId=%d", cmdId);
+		struct wpa_supplicant* nan_wpa_s = nullptr;
+		for (struct wpa_supplicant *iface = wpa_s->global->ifaces; iface; iface = iface->next) {
+			if (iface->nan_mgmt) {
+				nan_wpa_s = iface;
+				break;
+			}
 		}
-	} else if (pdConfig.rangingServiceRole ==
-			ProximityRangingConfig::RangingServiceRole::ADVERTISER) {
-		if (pdConfig.preferredRangingMeasurementRole ==
-				ProximityRangingConfig::RangingMeasurementRole::UNKNOWN) {
-			params.ranging_role = PR_RSTA_SUPPORT;
-		} else {
-			params.ranging_role = pdConfig.preferredRangingMeasurementRole ==
-				ProximityRangingConfig::RangingMeasurementRole::INITIATOR_STA
-			 ? PR_RSTA_SUPPORT : PR_ISTA_SUPPORT;
+		if (!nan_wpa_s) {
+			wpa_printf(MSG_ERROR, "NAN management interface not found for Aware RTT");
+			return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
 		}
-	} else {
-		wpa_printf(MSG_ERROR, "Invalid RangingServiceRole in RttConfig");
-		return createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID);
-	}
-	params.auth_mode = convertKeyMgmtMaskToAuthMode(secureConfig.pasnConfig.baseAkm,
-		secureConfig.pasnConfig.pmk.has_value(), secureConfig.pasnConfig.passphrase.has_value());
-	if (params.auth_mode < 0) {
-		wpa_printf(MSG_ERROR, "Invalid KeyMgmtMask in SecureConfig");
-		return createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID);
-	}
-	params.freq = pdConfig.discoveryChannelFrequencyMhz;
-	params.ranging_timeout = pdConfig.continuousRangingSessionTimeMillis;
-	params.pr_pasn_status = PASN_STATUS_SUCCESS;
-	std::copy(proximity_ranging_mac_address_.begin(), proximity_ranging_mac_address_.end(),
-		params.src_addr);
-	params.pasn_role = params.ranging_role == PR_ISTA_SUPPORT ? PR_ROLE_PASN_INITIATOR
-		 : PR_ROLE_PASN_RESPONDER;
-
-	/* EDCA parameters */
-	params.burst_period = pdConfig.continuousRangingIntervalMillis;
-	params.ftmr_retries = rttConfig.numRetriesPerFtmr;
-	params.burst_duration = rttConfig.burstDuration;
-
-	/* NTB parameters */
-	params.min_time_between_measurements = rttConfig.ntbMinMeasurementTimeIn100Us;
-	params.max_time_between_measurements = rttConfig.ntbMaxMeasurementTimeIn10Millis;
-	// TODO(b/496389975): availability_window, nominal_time and measurements_per_aw
-	// need further discussion on whether set in core supplicant or here.
-	params.availability_window = kDefaultAvailabilityWindowMs;
-	params.nominal_time = pdConfig.continuousRangingIntervalMillis;
-
-	/* continuous ranging and location parameters */
-	params.request_lci = rttConfig.mustRequestLci;
-	params.request_civicloc = rttConfig.mustRequestLcr;
-	params.continuous_ranging_session_time = pdConfig.continuousRangingSessionTimeMillis;
-	params.preferred_freq = pdConfig.preferredRangingChannelFrequencyMhz;
-
-	/* PD-specific parameters */
-	if (pdConfig.configRangingIndications &
-			(int)ProximityRangingConfig::ProximityRangingIndication::INGRESS_MET_MASK) {
-		params.ingress_threshold = pdConfig.distanceIngressCm * 10;
-	}
-	if (pdConfig.configRangingIndications &
-			(int)ProximityRangingConfig::ProximityRangingIndication::EGRESS_MET_MASK) {
-		params.egress_threshold = pdConfig.distanceEgressCm * 10;
-	}
-	// The lmr_feedback is set true by default for RSTA role.
-	if (params.ranging_type == PR_NTB_SECURE_LTF_BASED_RANGING ||
-			params.ranging_type == PR_NTB_OPEN_BASED_RANGING) {
-		if (params.ranging_role == PR_RSTA_SUPPORT) {
-			params.lmr_feedback = true;
-		} else if (params.ranging_role == PR_ISTA_SUPPORT &&
-				pdConfig.advertiserRequiresRangeReport == true) {
-			params.lmr_feedback = true;
-		}
-		params.ftms_per_burst = rttConfig.numNtbRepetitionsPerMeasurement;
-	} else {
+		target_wpa_s = nan_wpa_s;
+		params.freq = rttConfig.channel.value().centerFreqMhz;
 		params.ftms_per_burst = rttConfig.numFramesPerBurst;
+		params.ftmr_retries = rttConfig.numRetriesPerFtmr;
+		params.burst_duration = rttConfig.burstDuration;
+		params.ranging_role = PR_ISTA_SUPPORT;
+		os_memcpy(params.src_addr, nan_wpa_s->own_addr, ETH_ALEN);
+	} else {
+		if (!rttConfig.pdConfig.has_value()) {
+			wpa_printf(MSG_ERROR, "ProximityRangingConfig is missing for ranging request");
+			return createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID);
+		}
+		const ProximityRangingConfig& pdConfig = rttConfig.pdConfig.value();
+		bool enableSecureHeLtf = false;
+		if (rttConfig.secureConfig.has_value()) {
+			const RttSecureConfig& secureConfig = rttConfig.secureConfig.value();
+			enableSecureHeLtf = secureConfig.enableSecureHeLtf;
+			params.auth_mode = convertKeyMgmtMaskToAuthMode(secureConfig.pasnConfig.baseAkm,
+				secureConfig.pasnConfig.pmk.has_value(),
+				secureConfig.pasnConfig.passphrase.has_value());
+			if (params.auth_mode < 0) {
+				wpa_printf(MSG_ERROR, "Invalid KeyMgmtMask in SecureConfig");
+				return createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID);
+			}
+		} else {
+			params.auth_mode = PR_PASN_AUTH_MODE_PASN;
+		}
+		params.ranging_type = convertRttTypeToRangingType(rttConfig.type,
+			enableSecureHeLtf);
+		if (params.ranging_type == 0) {
+			wpa_printf(MSG_ERROR, "Invalid RttType in RttConfig");
+			return createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID);
+		}
+		if (pdConfig.rangingServiceRole == ProximityRangingConfig::RangingServiceRole::SEEKER) {
+			if (pdConfig.preferredRangingMeasurementRole ==
+					ProximityRangingConfig::RangingMeasurementRole::UNKNOWN) {
+				params.ranging_role = PR_ISTA_SUPPORT;
+				// Default set ISTA role for seeker if measurement role is not specified
+			} else {
+				params.ranging_role = pdConfig.preferredRangingMeasurementRole ==
+					ProximityRangingConfig::RangingMeasurementRole::INITIATOR_STA
+				 ? PR_ISTA_SUPPORT : PR_RSTA_SUPPORT;
+			}
+		} else if (pdConfig.rangingServiceRole ==
+				ProximityRangingConfig::RangingServiceRole::ADVERTISER) {
+			if (pdConfig.preferredRangingMeasurementRole ==
+					ProximityRangingConfig::RangingMeasurementRole::UNKNOWN) {
+				params.ranging_role = PR_RSTA_SUPPORT;
+			} else {
+				params.ranging_role = pdConfig.preferredRangingMeasurementRole ==
+					ProximityRangingConfig::RangingMeasurementRole::INITIATOR_STA
+				 ? PR_RSTA_SUPPORT : PR_ISTA_SUPPORT;
+			}
+		} else {
+			wpa_printf(MSG_ERROR, "Invalid RangingServiceRole in RttConfig");
+			return createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID);
+		}
+		params.freq = pdConfig.discoveryChannelFrequencyMhz;
+		params.ranging_timeout = pdConfig.continuousRangingSessionTimeMillis;
+		params.pr_pasn_status = PASN_STATUS_SUCCESS;
+		std::copy(proximity_ranging_mac_address_.begin(), proximity_ranging_mac_address_.end(),
+			params.src_addr);
+		params.pasn_role = params.ranging_role == PR_ISTA_SUPPORT ? PR_ROLE_PASN_INITIATOR
+			 : PR_ROLE_PASN_RESPONDER;
+
+		/* EDCA parameters */
+		params.burst_period = pdConfig.continuousRangingIntervalMillis;
+		params.ftmr_retries = rttConfig.numRetriesPerFtmr;
+		params.burst_duration = rttConfig.burstDuration;
+
+		/* NTB parameters */
+		params.min_time_between_measurements = rttConfig.ntbMinMeasurementTimeIn100Us;
+		params.max_time_between_measurements = rttConfig.ntbMaxMeasurementTimeIn10Millis;
+		params.availability_window = kDefaultAvailabilityWindowMs;
+		params.nominal_time = pdConfig.continuousRangingIntervalMillis;
+
+		/* continuous ranging and location parameters */
+		params.request_lci = rttConfig.mustRequestLci;
+		params.request_civicloc = rttConfig.mustRequestLcr;
+		params.continuous_ranging_session_time = pdConfig.continuousRangingSessionTimeMillis;
+		params.forced_pr_freq = pdConfig.preferredRangingChannelFrequencyMhz;
+
+		/* PD-specific parameters */
+		if (pdConfig.configRangingIndications &
+				(int)ProximityRangingConfig::ProximityRangingIndication::INGRESS_MET_MASK) {
+			params.ingress_threshold = pdConfig.distanceIngressCm * 10;
+		}
+		if (pdConfig.configRangingIndications &
+				(int)ProximityRangingConfig::ProximityRangingIndication::EGRESS_MET_MASK) {
+			params.egress_threshold = pdConfig.distanceEgressCm * 10;
+		}
+		// The lmr_feedback is set true by default for RSTA role.
+		if (params.ranging_type == PR_NTB_SECURE_LTF_BASED_RANGING ||
+				params.ranging_type == PR_NTB_OPEN_BASED_RANGING) {
+			if (params.ranging_role == PR_RSTA_SUPPORT) {
+				params.lmr_feedback = true;
+			} else if (params.ranging_role == PR_ISTA_SUPPORT &&
+					pdConfig.advertiserRequiresRangeReport == true) {
+				params.lmr_feedback = true;
+			}
+			params.ftms_per_burst = rttConfig.numNtbRepetitionsPerMeasurement;
+		} else {
+			params.ftms_per_burst = rttConfig.numFramesPerBurst;
+		}
+
+		if (rttConfig.secureConfig.has_value()) {
+			if (!setPasnSecureConfig(rttConfig.secureConfig.value(), &params)) {
+				wpa_printf(MSG_ERROR, "Failed to set PASN secure config");
+				return createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID);
+			}
+		}
 	}
 
-	if (!setPasnSecureConfig(secureConfig, &params)) {
-		wpa_printf(MSG_ERROR, "Failed to set PASN secure config");
-		return createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID);
-	}
-	if (wpas_pr_pasn_trigger(wpa_s, &params) < 0) {
-		wpa_printf(MSG_ERROR, "Failed to trigger PASN");
-		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
+	if (rttConfig.peer == RttConfig::RttPeerType::AWARE) {
+		if (wpas_rtt_trigger_ranging(target_wpa_s, &params) < 0) {
+			return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
+		}
+	} else {
+		if (wpas_pr_pasn_trigger(wpa_s, &params) < 0) {
+			wpa_printf(MSG_ERROR, "Failed to trigger PASN");
+			return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
+		}
 	}
 	current_cmd_id_ = cmdId;
+	current_cmd_ifname_ = target_wpa_s->ifname;
 
 	return ndk::ScopedAStatus::ok();
 }
@@ -556,16 +612,25 @@ ndk::ScopedAStatus SupplicantWifiRttController::rangeCancelInternal(
 		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
 	}
 
-	struct wpa_supplicant* wpa_s = retrieveIfacePtr();
-	if (wpa_s == nullptr) {
-		wpa_printf(MSG_ERROR, "Failed to retrieve wpa_supplicant interface for %s",
-			   ifname_.c_str());
-		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
+	struct wpa_supplicant* target_wpa_s = nullptr;
+	if (!current_cmd_ifname_.empty()) {
+		target_wpa_s = wpa_supplicant_get_iface(
+			wpa_global_, current_cmd_ifname_.c_str());
+	}
+	if (target_wpa_s == nullptr) {
+		target_wpa_s = retrieveIfacePtr();
 	}
 
-	wpas_pr_abort_ranging(wpa_s);
+	if (target_wpa_s != nullptr) {
+		wpas_pr_abort_ranging(target_wpa_s);
+	} else {
+		wpa_printf(MSG_ERROR,
+			   "Failed to retrieve target wpa_supplicant interface for cmdId=%d",
+			   cmdId);
+	}
 
 	current_cmd_id_ = -1;
+	current_cmd_ifname_.clear();
 	return ndk::ScopedAStatus::ok();
 }
 

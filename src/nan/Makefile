@@ -4,6 +4,7 @@ LIB_OBJS= \
 	nan_ndl.o \
 	nan_ndp.o \
 	nan_sec.o \
-	nan_util.o
+	nan_util.o \
+	nan_ranging.o
 
 include ../lib.rules

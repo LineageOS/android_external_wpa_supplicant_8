@@ -6775,6 +6775,9 @@ wpa_supplicant_alloc(struct wpa_supplicant *parent)
 	dl_list_init(&wpa_s->active_scs_ids);
 #endif /* CONFIG_NO_ROBUST_AV */
 	wpa_s->ml_probe_mld_id = -1;
+#ifdef CONFIG_NAN
+	dl_list_init(&wpa_s->nan_pending_discovery);
+#endif /* CONFIG_NAN */
 
 #ifdef CONFIG_PMKSA_CACHE_EXTERNAL
 #ifdef CONFIG_MESH

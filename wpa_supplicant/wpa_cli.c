@@ -3484,6 +3484,12 @@ static int wpa_cli_cmd_nan_bootstrap_reset(struct wpa_ctrl *ctrl,
 }
 
 
+static int wpa_cli_cmd_nan_range(struct wpa_ctrl *ctrl, int argc, char *argv[])
+{
+	return wpa_cli_cmd(ctrl, "NAN_RANGE", 1, argc, argv);
+}
+
+
 #ifdef CONFIG_PASN
 
 static int wpa_cli_cmd_nan_pair(struct wpa_ctrl *ctrl, int argc, char *argv[])
@@ -4316,6 +4322,9 @@ static const struct wpa_cli_cmd wpa_cli_commands[] = {
 	{ "nan_bootstrap_reset", wpa_cli_cmd_nan_bootstrap_reset, NULL,
 	  cli_cmd_flag_none,
 	  " = <peer_mac> = Reset NAN boostrapping with peer" },
+	{ "nan_range", wpa_cli_cmd_nan_range, NULL,
+	  cli_cmd_flag_none,
+	  "peer=<MAC> [burst_size=<num>] = Request NAN ranging with a peer" },
 #ifdef CONFIG_PASN
 	{ "nan_pair", wpa_cli_cmd_nan_pair, NULL,
 	  cli_cmd_flag_sensitive,

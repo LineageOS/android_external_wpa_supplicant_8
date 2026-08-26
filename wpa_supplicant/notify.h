@@ -259,7 +259,9 @@ void wpas_notify_nan_discovery_result(struct wpa_supplicant *wpa_s,
 				      bool pairing_verification,
 				      u16 pbm,
 				      const u8* nonce,
-				      const u8* tag);
+				      const u8* tag,
+				      int ranging_measurement_mm,
+				      int ranging_indication_type);
 void wpas_notify_nan_replied(struct wpa_supplicant *wpa_s,
 			     enum nan_service_protocol_type srv_proto_type,
 			     int publish_id, int peer_subscribe_id,

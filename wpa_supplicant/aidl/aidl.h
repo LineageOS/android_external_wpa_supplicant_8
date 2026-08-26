@@ -181,7 +181,9 @@ enum wpas_continuous_ranging_status_code {
 		size_t ssi_len, const u8* match_filter,
 		size_t match_filter_len, bool pairing_setup,
 		bool pairing_cache, bool pairing_verification,
-		u16 pbm, const u8* nonce, const u8* tag);
+		u16 pbm, const u8* nonce, const u8* tag,
+		int ranging_measurement_mm, int ranging_indication_type,
+		bool peer_ranging_req);
 	void wpas_aidl_notify_nan_publish_replied(
 		struct wpa_supplicant* wpa_s,
 		enum nan_service_protocol_type srv_proto_type, int publish_id,
@@ -460,7 +462,9 @@ static void wpas_aidl_notify_nan_service_discovered(
     int subscribe_id, int peer_publish_id, const u8* peer_addr, bool fsd,
     const u8* ssi, size_t ssi_len, const u8* match_filter,
     size_t match_filter_len, bool pairing_setup, bool pairing_cache,
-    bool pairing_verification, u16 pbm, const u8* nonce, const u8* tag) {}
+    bool pairing_verification, u16 pbm, const u8* nonce, const u8* tag,
+    int ranging_measurement_mm, int ranging_indication_type,
+    bool peer_ranging_req) {}
 static void wpas_aidl_notify_nan_publish_replied(
     struct wpa_supplicant* wpa_s, enum nan_service_protocol_type srv_proto_type,
     int publish_id, int peer_subscribe_id, const u8* peer_addr, const u8* ssi,

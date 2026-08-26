@@ -14,6 +14,7 @@
 #include "pasn/pasn_common.h"
 #include "nan.h"
 #include "nan_i.h"
+#include "drivers/driver.h"
 
 #define NAN_MAX_PEERS 32
 #define NAN_MAX_NAF_LEN 1024
@@ -28,8 +29,6 @@ static void nan_ndp_disconnected(struct nan_data *nan, struct nan_peer *peer,
 				 bool locally_generated);
 static void nan_set_peer_timeout(struct nan_data *nan, struct nan_peer *peer,
 				 unsigned int sec, unsigned int usec);
-static int nan_action_send(struct nan_data *nan, struct nan_peer *peer,
-			   enum nan_subtype subtype);
 
 
 struct nan_data * nan_init(const struct nan_config *cfg)
@@ -75,7 +74,7 @@ struct nan_data * nan_init(const struct nan_config *cfg)
 }
 
 
-static void nan_peer_flush_avail(struct nan_peer_info *info)
+void nan_peer_flush_avail(struct nan_peer_info *info)
 {
 	nan_flush_avail_entries(&info->avail_entries);
 }
@@ -255,6 +254,7 @@ static void nan_del_peer(struct nan_data *nan, struct nan_peer *peer)
 	nan_ndl_reset(nan, peer);
 	nan_peer_flush_sec(&peer->info);
 	eloop_cancel_timeout(nan_peer_state_timeout, nan, peer);
+	eloop_cancel_timeout(nan_ranging_state_timeout, nan, peer);
 	nan_pairing_deinit_peer(peer);
 	os_free(peer);
 }
@@ -272,6 +272,9 @@ static void nan_peer_clear_all(struct nan_data *nan)
 
 void nan_deinit(struct nan_data *nan)
 {
+	if (!nan)
+		return;
+
 	wpa_printf(MSG_DEBUG, "NAN: Deinit");
 
 	nan_stop(nan);
@@ -886,8 +889,11 @@ static int nan_parse_avail_entry(struct nan_data *nan,
 			if (!pot_avail)
 				goto out;
 
-			dl_list_add(&peer_info->avail_entries,
-				    &pot_avail->list);
+			dl_list_add_tail(&peer_info->avail_entries,
+					 &entry->list);
+			dl_list_add_tail(&peer_info->avail_entries,
+					 &pot_avail->list);
+			return 0;
 		} else {
 			/*
 			 * Committed/conditional with single channel entry.
@@ -897,7 +903,7 @@ static int nan_parse_avail_entry(struct nan_data *nan,
 		}
 	}
 
-	dl_list_add(&peer_info->avail_entries, &entry->list);
+	dl_list_add_tail(&peer_info->avail_entries, &entry->list);
 	return 0;
 
 out:
@@ -1131,8 +1137,9 @@ static void nan_merge_peer_info(struct nan_data *nan, struct nan_peer *peer,
 }
 
 
-static int nan_avail_info(struct nan_data *nan, struct nan_peer *peer,
-			  struct nan_attrs *attrs, struct nan_peer_info *info)
+int nan_avail_info(struct nan_data *nan, struct nan_peer *peer,
+			  struct nan_attrs *attrs, struct nan_peer_info *info,
+			  int ignore_duplicate)
 {
 	const struct nan_avail *avail_attr;
 	const struct nan_attrs_entry *attr;
@@ -1149,7 +1156,8 @@ static int nan_avail_info(struct nan_data *nan, struct nan_peer *peer,
 	 * wrapped around and accept the new schedule. Otherwise, ignore it as
 	 * an old schedule.
 	 */
-	if (!dl_list_empty(&peer->info.avail_entries) &&
+	if (ignore_duplicate &&
+	    !dl_list_empty(&peer->info.avail_entries) &&
 	    peer->info.seq_id >= avail_attr->seq_id &&
 	    peer->info.seq_id - avail_attr->seq_id < 128) {
 		wpa_printf(MSG_DEBUG,
@@ -1418,7 +1426,7 @@ int nan_parse_device_attrs(struct nan_data *nan, struct nan_peer *peer,
 		return -1;
 	}
 
-	if (nan_avail_info(nan, peer, &attrs, &info)) {
+	if (nan_avail_info(nan, peer, &attrs, &info, 1)) {
 		ret = -1;
 		goto out;
 	}
@@ -1547,12 +1555,18 @@ static int nan_action_build(struct nan_data *nan, struct nan_peer *peer,
 {
 	int ret;
 
-	wpa_printf(MSG_DEBUG, "NAN: Build NAF");
+	wpa_printf(MSG_DEBUG, "NAN: Build NAF subtype %u", subtype);
 
 	nan_action_build_header(nan, peer, buf, subtype);
 
 	nan_add_dev_capa_attr(nan, buf);
 	nan_add_dev_capa_ext_attr(nan, buf);
+
+	if (subtype == NAN_SUBTYPE_RANGING_REQUEST ||
+	    subtype == NAN_SUBTYPE_RANGING_RESPONSE ||
+	    subtype == NAN_SUBTYPE_RANGING_TERMINATION) {
+		return nan_ranging_action_build(nan, peer, subtype, buf);
+	}
 
 	ret = nan_ndp_add_ndp_attr(nan, peer, buf);
 	if (ret)
@@ -1586,7 +1600,7 @@ static int nan_action_build(struct nan_data *nan, struct nan_peer *peer,
 }
 
 
-static int nan_action_send(struct nan_data *nan, struct nan_peer *peer,
+int nan_action_send(struct nan_data *nan, struct nan_peer *peer,
 			   enum nan_subtype subtype)
 {
 	struct wpabuf *buf;
@@ -2442,6 +2456,8 @@ int nan_action_rx(struct nan_data *nan, const struct ieee80211_mgmt *mgmt,
 	case NAN_SUBTYPE_RANGING_RESPONSE:
 	case NAN_SUBTYPE_RANGING_TERMINATION:
 	case NAN_SUBTYPE_RANGING_REPORT:
+		ret = nan_action_rx_ranging(nan, peer, &msg);
+		goto done;
 	case NAN_SUBTYPE_SCHEDULE_REQUEST:
 	case NAN_SUBTYPE_SCHEDULE_RESPONSE:
 	case NAN_SUBTYPE_SCHEDULE_CONFIRM:

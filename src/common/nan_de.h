@@ -42,6 +42,18 @@ struct nan_discovery_result {
 	bool pairing_setup_supp;
 	bool npk_nik_caching_supp;
 	u16 pbm;
+	bool perform_ranging;
+	u32 ingress_distance_cm;
+	u32 egress_distance_cm;
+	u32 ranging_interval_ms;
+	u32 ranging_indication_type;
+	u32 ranging_freq;
+	u8 ranging_channel;
+	u8 ranging_op_class;
+	u8 ranging_bw;
+	bool peer_ranging_req;
+	const u8 *raw_buf;
+	size_t raw_buf_len;
 };
 
 struct nan_callbacks {
@@ -144,6 +156,16 @@ struct nan_publish_params {
 	/* Proximity ranging flag */
 	bool proximity_ranging;
 
+	/* Detailed Ranging Config */
+	u32 ranging_interval_ms;
+	u32 ranging_indication_type;
+	u32 ingress_distance_cm;
+	u32 egress_distance_cm;
+	u32 ranging_freq;
+	u8 ranging_channel;
+	u8 ranging_op_class;
+	u8 ranging_bw;
+
 	/* Synchronized discovery */
 	bool sync;
 
@@ -197,7 +219,8 @@ int nan_de_publish(struct nan_de *de, const char *service_name,
 void nan_de_cancel_publish(struct nan_de *de, int publish_id);
 
 int nan_de_update_publish(struct nan_de *de, int publish_id,
-			  const struct wpabuf *ssi);
+			  const struct wpabuf *ssi,
+			  struct nan_publish_params *params);
 
 int nan_de_unpause_publish(struct nan_de *de, int publish_id,
 			   u8 peer_instance_id, const u8 *peer_addr);
@@ -222,6 +245,16 @@ struct nan_subscribe_params {
 
 	/* Proximity ranging flag */
 	bool proximity_ranging;
+
+	/* Detailed Ranging Config */
+	u32 ranging_interval_ms;
+	u32 ranging_indication_type;
+	u32 ingress_distance_cm;
+	u32 egress_distance_cm;
+	u32 ranging_freq;
+	u8 ranging_channel;
+	u8 ranging_op_class;
+	u8 ranging_bw;
 
 	/* Synchronized discovery */
 	bool sync;
@@ -272,6 +305,9 @@ int nan_de_subscribe(struct nan_de *de, const char *service_name,
 		     const u8 *addr);
 
 void nan_de_cancel_subscribe(struct nan_de *de, int subscribe_id);
+int nan_de_update_subscribe(struct nan_de *de, int subscribe_id,
+			    const struct wpabuf *ssi,
+			    struct nan_subscribe_params *params);
 
 /* handle = publish_id or subscribe_id
  * req_instance_id = peer publish_id or subscribe_id */

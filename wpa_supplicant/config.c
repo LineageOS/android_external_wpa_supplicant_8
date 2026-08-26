@@ -4955,6 +4955,7 @@ struct wpa_config * wpa_config_alloc_empty(const char *ctrl_interface,
 	config->cert_in_cb = DEFAULT_CERT_IN_CB;
 	config->wpa_rsc_relaxation = DEFAULT_WPA_RSC_RELAXATION;
 	config->extended_key_id = DEFAULT_EXTENDED_KEY_ID;
+	config->nan_ranging_supported = DEFAULT_NAN_RANGING_SUPPORTED;
 
 #ifdef CONFIG_MBO
 	config->mbo_cell_capa = DEFAULT_MBO_CELL_CAPA;
@@ -6035,6 +6036,7 @@ static const struct global_parse_data global_fields[] = {
 	{ INT(pr_pasn_type), 0 },
 	{ INT_RANGE(pr_preferred_role, 0, 1), 0},
 	{ INT_RANGE(use_priv_cmd_mbo_cell_status, 0, 1), 0 },
+	{ INT_RANGE(nan_ranging_supported, 0, 1), 0 },
 	/* NOTE: When adding new parameters here, add_interface() in
 	 * wpa_supplicant/dbus_new_introspect.c may need to be modified to
 	 * increase the size of the iface->xml buffer. */

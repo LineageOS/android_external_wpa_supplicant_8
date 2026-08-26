@@ -8077,16 +8077,50 @@ void wpa_supplicant_event(void *ctx, enum wpa_event_type event,
 		if (data)
 			wpas_setup_link_reconfig(wpa_s, &data->reconfig_info);
 		break;
-#ifdef CONFIG_PR
+#if defined(CONFIG_PR) || defined(CONFIG_NAN)
 	case EVENT_PEER_MEASUREMENT_RESULT:
-		wpas_pr_measurement_result(wpa_s,
-					   &data->peer_measurement_result);
+		if (wpa_s->rtt_ranging_params &&
+		    (!data->peer_measurement_result.cookie ||
+		     wpa_s->rtt_ranging_params->cookie == data->peer_measurement_result.cookie)) {
+			wpas_rtt_measurement_result(wpa_s,
+						    &data->peer_measurement_result);
+		} else
+#ifdef CONFIG_NAN
+		if (wpa_s->nan_ranging_params &&
+		    (!data->peer_measurement_result.cookie ||
+		     wpa_s->nan_ranging_params->cookie == data->peer_measurement_result.cookie)) {
+			wpas_nan_measurement_result(wpa_s,
+						    &data->peer_measurement_result);
+		} else
+#endif /* CONFIG_NAN */
+		{
+#ifdef CONFIG_PR
+			wpas_pr_measurement_result(wpa_s,
+						   &data->peer_measurement_result);
+#endif /* CONFIG_PR */
+		}
 		break;
 	case EVENT_PEER_MEASUREMENT_COMPLETE:
-		wpas_pr_measurement_complete(wpa_s,
-					     &data->peer_measurement_complete);
-		break;
+		if (wpa_s->rtt_ranging_params &&
+		    wpa_s->rtt_ranging_params->cookie == data->peer_measurement_complete.cookie) {
+			wpas_rtt_measurement_complete(wpa_s,
+						      &data->peer_measurement_complete);
+		} else
+#ifdef CONFIG_NAN
+		if (wpa_s->nan_ranging_params &&
+		    wpa_s->nan_ranging_params->cookie == data->peer_measurement_complete.cookie) {
+			wpas_nan_measurement_complete(wpa_s,
+						      &data->peer_measurement_complete);
+		} else
+#endif /* CONFIG_NAN */
+		{
+#ifdef CONFIG_PR
+			wpas_pr_measurement_complete(wpa_s,
+						     &data->peer_measurement_complete);
 #endif /* CONFIG_PR */
+		}
+		break;
+#endif /* CONFIG_PR || CONFIG_NAN */
 #ifdef CONFIG_NAN
 	case EVENT_NAN_CLUSTER_JOIN:
 		wpas_nan_cluster_join(wpa_s, data->nan_cluster_join_info.bssid,

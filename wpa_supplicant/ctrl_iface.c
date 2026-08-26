@@ -12984,6 +12984,58 @@ static int wpas_ctrl_nan_publish(struct wpa_supplicant *wpa_s, char *cmd,
 			continue;
 		}
 
+		if (os_strncmp(token, "ingress_distance_cm=", 20) == 0) {
+			int val = atoi(token + 20);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ingress_distance_cm: %s",
+					   token);
+				goto fail;
+			}
+			params.ingress_distance_cm = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "egress_distance_cm=", 19) == 0) {
+			int val = atoi(token + 19);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid egress_distance_cm: %s",
+					   token);
+				goto fail;
+			}
+			params.egress_distance_cm = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_interval_ms=", 20) == 0) {
+			int val = atoi(token + 20);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_interval_ms: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_interval_ms = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_indication_type=", 24) == 0) {
+			int val = atoi(token + 24);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_indication_type: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_indication_type = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
 		if (os_strcmp(token, "sync=1") == 0) {
 			params.sync = true;
 			continue;
@@ -13066,6 +13118,57 @@ static int wpas_ctrl_nan_publish(struct wpa_supplicant *wpa_s, char *cmd,
 			continue;
 		}
 
+		if (os_strncmp(token, "ranging_freq=", 13) == 0) {
+			int val = atoi(token + 13);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_freq: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_freq = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_channel=", 16) == 0) {
+			int val = atoi(token + 16);
+			if (val < 0 || val > 255) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_channel: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_channel = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_op_class=", 17) == 0) {
+			int val = atoi(token + 17);
+			if (val < 0 || val > 255) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_op_class: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_op_class = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_bw=", 11) == 0) {
+			int val = atoi(token + 11);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_bw: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_bw = val;
+			params.proximity_ranging = true;
+			continue;
+		}
 		wpa_printf(MSG_INFO, "CTRL: Invalid NAN_PUBLISH parameter: %s",
 			   token);
 		goto fail;
@@ -13154,7 +13257,7 @@ static int wpas_ctrl_nan_update_publish(struct wpa_supplicant *wpa_s,
 		goto fail;
 	}
 
-	ret = wpas_nan_update_publish(wpa_s, publish_id, ssi);
+	ret = wpas_nan_update_publish(wpa_s, publish_id, ssi, NULL);
 fail:
 	wpabuf_free(ssi);
 	return ret;
@@ -13269,6 +13372,58 @@ static int wpas_ctrl_nan_subscribe(struct wpa_supplicant *wpa_s, char *cmd,
 			continue;
 		}
 
+		if (os_strncmp(token, "ingress_distance_cm=", 20) == 0) {
+			int val = atoi(token + 20);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ingress_distance_cm: %s",
+					   token);
+				goto fail;
+			}
+			params.ingress_distance_cm = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "egress_distance_cm=", 19) == 0) {
+			int val = atoi(token + 19);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid egress_distance_cm: %s",
+					   token);
+				goto fail;
+			}
+			params.egress_distance_cm = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_interval_ms=", 20) == 0) {
+			int val = atoi(token + 20);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_interval_ms: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_interval_ms = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_indication_type=", 24) == 0) {
+			int val = atoi(token + 24);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_indication_type: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_indication_type = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
 		if (os_strcmp(token, "sync=1") == 0) {
 			params.sync = true;
 			continue;
@@ -13324,6 +13479,57 @@ static int wpas_ctrl_nan_subscribe(struct wpa_supplicant *wpa_s, char *cmd,
 			continue;
 		}
 
+		if (os_strncmp(token, "ranging_freq=", 13) == 0) {
+			int val = atoi(token + 13);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_freq: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_freq = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_channel=", 16) == 0) {
+			int val = atoi(token + 16);
+			if (val < 0 || val > 255) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_channel: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_channel = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_op_class=", 17) == 0) {
+			int val = atoi(token + 17);
+			if (val < 0 || val > 255) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_op_class: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_op_class = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_bw=", 11) == 0) {
+			int val = atoi(token + 11);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_bw: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_bw = val;
+			params.proximity_ranging = true;
+			continue;
+		}
 		wpa_printf(MSG_INFO,
 			   "CTRL: Invalid NAN_SUBSCRIBE parameter: %s",
 			   token);
@@ -14651,6 +14857,9 @@ char * wpa_supplicant_ctrl_iface_process(struct wpa_supplicant *wpa_s,
 			reply_len = -1;
 	} else if (os_strncmp(buf, "NAN_BOOTSTRAP_RESET ", 20) == 0) {
 		if (wpas_nan_bootstrap_reset(wpa_s, buf + 20) < 0)
+			reply_len = -1;
+	} else if (os_strncmp(buf, "NAN_RANGE ", 10) == 0) {
+		if (wpas_nan_range(wpa_s, buf + 10) < 0)
 			reply_len = -1;
 #ifdef CONFIG_PASN
 	} else if (os_strncmp(buf, "NAN_PAIR ", 9) == 0) {
