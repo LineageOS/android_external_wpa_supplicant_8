@@ -1173,7 +1173,9 @@ void wpas_aidl_notify_nan_service_discovered(struct wpa_supplicant *wpa_s,
 		bool fsd, const u8 *ssi, size_t ssi_len,
 		const u8* match_filter, size_t match_filter_len,
 		bool pairing_setup, bool pairing_cache, bool pairing_verification,
-		u16 pbm, const u8* nonce, const u8* tag)
+		u16 pbm, const u8* nonce, const u8* tag,
+		int ranging_measurement_mm, int ranging_indication_type,
+		bool peer_ranging_req)
 {
 	if (!wpa_s || !peer_addr)
 		return;
@@ -1186,7 +1188,9 @@ void wpas_aidl_notify_nan_service_discovered(struct wpa_supplicant *wpa_s,
 	aidl_manager->notifyNanServiceDiscovered(wpa_s, srv_proto_type,
 		subscribe_id, peer_publish_id, peer_addr, fsd, ssi, ssi_len,
 		match_filter, match_filter_len, pairing_setup, pairing_cache,
-		pairing_verification, pbm, nonce, tag);
+		pairing_verification, pbm, nonce, tag,
+		ranging_measurement_mm, ranging_indication_type,
+		peer_ranging_req);
 }
 
 void wpas_aidl_notify_nan_publish_replied(struct wpa_supplicant *wpa_s,

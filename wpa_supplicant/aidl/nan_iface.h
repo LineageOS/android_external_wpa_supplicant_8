@@ -27,6 +27,12 @@ extern "C"
 
 using aidl::android::system::wifi::mainline_supplicant::BnSupplicantNanIface;
 
+namespace aidl {
+namespace android {
+namespace system {
+namespace wifi {
+namespace mainline_supplicant {
+
 class NanIface : public BnSupplicantNanIface
 {
 public:
@@ -190,5 +196,11 @@ private:
 	bool match_expiration_indication_;
 	bool followup_received_indication_;
 };
+
+}  // namespace mainline_supplicant
+}  // namespace wifi
+}  // namespace system
+}  // namespace android
+}  // namespace aidl
 
 #endif	// SUPPLICANT_NAN_IFACE_H

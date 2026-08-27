@@ -48,6 +48,12 @@ void wpas_pr_measurement_complete(struct wpa_supplicant *wpa_s,
 void wpas_pr_measurement_result(struct wpa_supplicant *wpa_s,
 				struct peer_measurement_result *result);
 void wpas_pr_update_channel_list(struct wpa_supplicant *wpa_s);
+void wpas_rtt_measurement_result(struct wpa_supplicant *wpa_s,
+				 struct peer_measurement_result *result);
+void wpas_rtt_measurement_complete(struct wpa_supplicant *wpa_s,
+				   struct peer_measurement_complete *complete);
+int wpas_rtt_trigger_ranging(struct wpa_supplicant *wpa_s,
+			     struct pr_pasn_ranging_params *params);
 
 #else /* CONFIG_PR */
 
@@ -148,6 +154,24 @@ static inline void wpas_pr_update_channel_list(struct wpa_supplicant *wpa_s)
 {
 }
 
+static inline void
+wpas_rtt_measurement_result(struct wpa_supplicant *wpa_s,
+			    struct peer_measurement_result *result)
+{
+}
+
+static inline void
+wpas_rtt_measurement_complete(struct wpa_supplicant *wpa_s,
+			      struct peer_measurement_complete *complete)
+{
+}
+
+static inline int
+wpas_rtt_trigger_ranging(struct wpa_supplicant *wpa_s,
+			 struct pr_pasn_ranging_params *params)
+{
+	return -1;
+}
 #endif /* CONFIG_PR */
 
 #endif /* PR_SUPPLICANT_H */

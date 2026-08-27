@@ -246,7 +246,7 @@ int hostapd_nan_usd_update_publish(struct hostapd_data *hapd, int publish_id,
 
 	if (!hapd->nan_de)
 		return -1;
-	ret = nan_de_update_publish(hapd->nan_de, publish_id, ssi);
+	ret = nan_de_update_publish(hapd->nan_de, publish_id, ssi, NULL);
 	return ret;
 }
 

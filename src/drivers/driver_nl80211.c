@@ -16676,8 +16676,9 @@ static void nl80211_pd_stop(void *priv)
 	os_free(drv->pd_bss);
 	drv->pd_bss = NULL;
 }
+#endif /* CONFIG_PR */
 
-
+#if defined(CONFIG_PR) || defined(CONFIG_NAN)
 static u8 get_pr_preamble(u8 ranging_type, u8 format_bw)
 {
 	/* Determine preamble based on ranging type and format_bw */
@@ -16725,6 +16726,7 @@ static int nl80211_start_peer_measurement(void *priv, const u8 *peer_addr,
 	enum nl80211_chan_width width;
 	u32 preamble;
 	u64 cookie;
+	bool socket_created = false;
 
 	if (!peer_addr || !params) {
 		wpa_printf(MSG_INFO,
@@ -16735,17 +16737,22 @@ static int nl80211_start_peer_measurement(void *priv, const u8 *peer_addr,
 	/* Create dedicated ranging socket if not already created */
 	if (drv->global->nl_pr) {
 		wpa_printf(MSG_DEBUG,
-			   "nl80211: PR ranging socket already in use");
-		return -1;
+			   "nl80211: PR ranging socket already in use, reusing it");
+		drv->global->nl_pr_refcount++;
+	} else {
+		drv->global->nl_pr = nl_create_handle(drv->global->nl_cb, "pr");
+		if (!drv->global->nl_pr) {
+			wpa_printf(MSG_INFO,
+				   "nl80211: Failed to create PR ranging socket");
+			return -1;
+		}
+		drv->global->nl_pr_refcount = 1;
+		socket_created = true;
 	}
+	wpa_printf(MSG_DEBUG, "nl80211: nl_pr_refcount is now %d",
+		   drv->global->nl_pr_refcount);
 
-	drv->global->nl_pr = nl_create_handle(drv->global->nl_cb, "pr");
-	if (!drv->global->nl_pr) {
-		wpa_printf(MSG_INFO,
-			   "nl80211: Failed to create PR ranging socket");
-		return -1;
-	}
-
+#ifdef CONFIG_PR
 	/* Route via PD wdev if src_addr matches */
 	if (drv->pd_bss && !is_zero_ether_addr(params->src_addr) &&
 	    ether_addr_equal(params->src_addr, drv->pd_bss->addr)) {
@@ -16754,10 +16761,12 @@ static int nl80211_start_peer_measurement(void *priv, const u8 *peer_addr,
 			   MACSTR, MAC2STR(drv->pd_bss->addr));
 		bss = drv->pd_bss;
 	}
+#endif /* CONFIG_PR */
 
 	wpa_printf(MSG_DEBUG, "nl80211: Start peer measurement for " MACSTR
-		   " freq=%d ch=%u bw=%d",
-		   MAC2STR(peer_addr), freq, channel, bw);
+		   " freq=%d ch=%u bw=%d on iface=%s (wdev_id=0x%llx)",
+		   MAC2STR(peer_addr), freq, channel, bw, bss->ifname,
+		   (long long unsigned int) bss->wdev_id);
 
 	/* Use center frequencies from params (calculated in
 	 * wpas_pr_trigger_ranging()) */
@@ -16785,7 +16794,8 @@ static int nl80211_start_peer_measurement(void *priv, const u8 *peer_addr,
 		wpa_printf(MSG_INFO,
 			   "nl80211: Unsupported channel width %u MHz",
 			   params->channel_width);
-		return -1;
+		msg = NULL;
+		goto fail;
 	}
 
 	wpa_printf(MSG_DEBUG,
@@ -16798,7 +16808,7 @@ static int nl80211_start_peer_measurement(void *priv, const u8 *peer_addr,
 	 */
 	msg = nl80211_cmd_msg(bss, 0, NL80211_CMD_PEER_MEASUREMENT_START);
 	if (!msg)
-		return -1;
+		goto fail;
 
 	/* Add timeout if specified */
 	if (params->ranging_timeout > 0) {
@@ -16989,7 +16999,11 @@ static int nl80211_start_peer_measurement(void *priv, const u8 *peer_addr,
 		wpa_printf(MSG_INFO,
 			   "nl80211: Peer measurement start failed: ret=%d (%s)",
 			   ret, strerror(-ret));
-		nl_destroy_handles(&drv->global->nl_pr);
+		if (drv->global->nl_pr_refcount > 0)
+			drv->global->nl_pr_refcount--;
+		if (drv->global->nl_pr_refcount == 0) {
+			nl_destroy_handles(&drv->global->nl_pr);
+		}
 	} else {
 		wpa_printf(MSG_DEBUG,
 			   "nl80211: Peer measurement started successfully addr="
@@ -17002,9 +17016,11 @@ static int nl80211_start_peer_measurement(void *priv, const u8 *peer_addr,
 		 * NL80211_CMD_PEER_MEASUREMENT_COMPLETE events are delivered
 		 * to the existing nl80211 event handler.
 		 */
-		nl80211_register_eloop_read(&drv->global->nl_pr,
-					    wpa_driver_nl80211_event_receive,
-					    drv->global->nl_cb, 1);
+		if (socket_created) {
+			nl80211_register_eloop_read(&drv->global->nl_pr,
+						    wpa_driver_nl80211_event_receive,
+						    drv->global->nl_cb, 1);
+		}
 	}
 
 	return ret;
@@ -17013,7 +17029,11 @@ fail:
 	wpa_printf(MSG_INFO,
 		   "nl80211: Failed to build peer measurement message");
 	nlmsg_free(msg);
-	nl_destroy_handles(&drv->global->nl_pr);
+	if (drv->global->nl_pr_refcount > 0)
+		drv->global->nl_pr_refcount--;
+	if (drv->global->nl_pr_refcount == 0) {
+		nl_destroy_handles(&drv->global->nl_pr);
+	}
 	return -1;
 }
 
@@ -17026,11 +17046,16 @@ static void nl80211_stop_peer_measurement(void *priv)
 	if (!drv->global->nl_pr)
 		return;
 
-	wpa_printf(MSG_DEBUG, "nl80211: Stopping PR ranging socket");
-	nl80211_destroy_eloop_handle(&drv->global->nl_pr, 1);
+	if (drv->global->nl_pr_refcount > 0)
+		drv->global->nl_pr_refcount--;
+	wpa_printf(MSG_DEBUG, "nl80211: Stopping PR ranging socket, refcount is now %d",
+		   drv->global->nl_pr_refcount);
+	if (drv->global->nl_pr_refcount == 0) {
+		wpa_printf(MSG_DEBUG, "nl80211: Destroying PR ranging socket");
+		nl80211_destroy_eloop_handle(&drv->global->nl_pr, 1);
+	}
 }
-
-#endif /* CONFIG_PR */
+#endif /* CONFIG_PR || CONFIG_NAN */
 
 
 const struct wpa_driver_ops wpa_driver_nl80211_ops = {
@@ -17215,7 +17240,9 @@ const struct wpa_driver_ops wpa_driver_nl80211_ops = {
 #ifdef CONFIG_PR
 	.pd_start = nl80211_pd_start,
 	.pd_stop = nl80211_pd_stop,
+#endif /* CONFIG_PR */
+#if defined(CONFIG_PR) || defined(CONFIG_NAN)
 	.start_peer_measurement = nl80211_start_peer_measurement,
 	.stop_peer_measurement = nl80211_stop_peer_measurement,
-#endif /* CONFIG_PR */
+#endif /* CONFIG_PR || CONFIG_NAN */
 };

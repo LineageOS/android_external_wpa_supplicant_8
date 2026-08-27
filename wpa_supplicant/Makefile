@@ -341,6 +341,7 @@ OBJS += ../src/nan/nan_bootstrap.o
 ifdef CONFIG_PASN
 OBJS += ../src/nan/nan_pairing.o
 endif
+OBJS += ../src/nan/nan_ranging.o
 endif
 
 ifdef CONFIG_PR
@@ -362,6 +363,7 @@ OBJS += ../src/nan/nan_bootstrap.o
 ifdef CONFIG_PASN
 OBJS += ../src/nan/nan_pairing.o
 endif
+OBJS += ../src/nan/nan_ranging.o
 endif
 
 ifdef CONFIG_OWE

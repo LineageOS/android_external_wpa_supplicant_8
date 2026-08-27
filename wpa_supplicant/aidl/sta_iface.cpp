@@ -1518,7 +1518,13 @@ ndk::ScopedAStatus StaIface::setCountryCodeInternal(
 		wpa_s, kSetCountryCode,
 		std::string(std::begin(code), std::end(code)));
 	if (!status.isOk()) {
-		return status;
+		char alpha2[3];
+		alpha2[0] = code[0];
+		alpha2[1] = code[1];
+		alpha2[2] = '\0';
+		if (wpa_drv_set_country(wpa_s, alpha2) < 0) {
+			return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
+		}
 	}
 	struct p2p_data *p2p = wpa_s->global->p2p;
 	if (p2p) {
@@ -2933,7 +2939,8 @@ ndk::ScopedAStatus StaIface::startUsdSubscribeInternal(
 	}
 	int status = wpas_nan_update_publish(
 		retrieveIfacePtr(), publishId,
-		wpabuf_len(ssiBuffer.get()) == 0 ? nullptr : ssiBuffer.get());
+		wpabuf_len(ssiBuffer.get()) == 0 ? nullptr : ssiBuffer.get(),
+		NULL);
 	if (status < 0) {
 		wpa_printf(MSG_INFO, "Failed to update USD publish");
 		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);

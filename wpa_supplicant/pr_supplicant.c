@@ -34,6 +34,8 @@ static void wpas_pr_pasn_auth_retry_timeout(void *eloop_ctx, void *timeout_ctx);
 #define PR_PASN_AUTH1_RETRY_INTERVAL_MS 100
 #endif /* CONFIG_PASN */
 
+static void wpas_rtt_clear_ranging_params(struct wpa_supplicant *wpa_s);
+
 
 static u8 wpas_pr_best_edca_format_bw(u32 bw_bitmap, u32 preamble_bitmap)
 {
@@ -138,95 +140,6 @@ wpas_pr_ntb_is_valid_op_class(u32 bw_bitmap, u32 preamble_bitmap,
 	default:
 		return false;
 	}
-}
-
-
-/**
- * wpas_pr_op_class_to_chan_params - Derive center freq and width from op_class
- */
-static int wpas_pr_op_class_to_chan_params(u8 op_class, u8 op_channel,
-					   u32 *center_freq1,
-					   u32 *center_freq2,
-					   u16 *channel_width)
-{
-	int control_freq, bw, offset = 0;
-	int half_bw, block_pos;
-
-	if (!center_freq1 || !center_freq2 || !channel_width)
-		return -1;
-
-	*center_freq1 = 0;
-	*center_freq2 = 0;
-	*channel_width = 0;
-
-	/* 80+80 MHz: center_freq2 is unknown from primary channel alone */
-	if (op_class == 130 || op_class == 135) {
-		wpa_printf(MSG_DEBUG,
-			   "PR: op_class %u (80+80 MHz) not supported, center_freq2 cannot be determined",
-			   op_class);
-		return -1;
-	}
-
-	control_freq = ieee80211_chan_to_freq(NULL, op_class, op_channel);
-	if (control_freq < 0) {
-		wpa_printf(MSG_DEBUG, "PR: Invalid op_class=%u channel=%u",
-			   op_class, op_channel);
-		return -1;
-	}
-
-	bw = op_class_to_bandwidth(op_class);
-
-	/*
-	 * 2.4 GHz 40 MHz: channels are 5 MHz apart so the generic offset
-	 * formula does not apply. Handle upper (op_class 83) and lower
-	 * (op_class 84) secondary channel directions explicitly.
-	 */
-	if (op_class == 83) {
-		*center_freq1 = control_freq + 10;
-		*channel_width = 40;
-		return 0;
-	}
-	if (op_class == 84) {
-		*center_freq1 = control_freq - 10;
-		*channel_width = 40;
-		return 0;
-	}
-
-	if (bw == 20) {
-		*center_freq1 = control_freq;
-		*channel_width = 20;
-		return 0;
-	}
-
-	/*
-	 * For 5 GHz and 6 GHz wider bandwidths, compute the primary channel's
-	 * position (in 20 MHz steps) within its band segment, then derive
-	 * center_freq1 using the formula:
-	 *   center_freq1 = control_freq + (bw/2 - 10) -
-	 *			(offset & (bw/20 - 1)) * 20
-	 */
-	if (control_freq >= 5955)
-		offset = (control_freq - 5955) / 20;
-	else if (control_freq >= 5745)
-		offset = (control_freq - 5745) / 20;
-	else if (control_freq >= 5180)
-		offset = (control_freq - 5180) / 20;
-
-	/* Distance from the primary channel to the center of the BW block */
-	half_bw = bw / 2 - 10;
-
-	/* Position of the primary channel within its BW block (in 20 MHz steps)
-	 */
-	block_pos = offset & (bw / 20 - 1);
-
-	/* Center = primary channel + half-BW offset - position within block */
-	*center_freq1 = control_freq + half_bw - block_pos * 20;
-	*channel_width = bw;
-
-	wpa_printf(MSG_DEBUG, "PR: op_class=%u ch=%u -> freq=%d cf1=%u bw=%d",
-		   op_class, op_channel, control_freq, *center_freq1, bw);
-
-	return 0;
 }
 
 
@@ -1817,6 +1730,12 @@ void wpas_pr_abort_ranging(struct wpa_supplicant *wpa_s)
 {
 	struct pr_data *pr = wpa_s->global->pr;
 
+	if (wpa_s->rtt_ranging_params) {
+		wpa_printf(MSG_DEBUG, "RTT: Aborting ranging session");
+		wpa_drv_stop_peer_measurement(wpa_s);
+		wpas_rtt_clear_ranging_params(wpa_s);
+	}
+
 	if (!pr) {
 		wpa_printf(MSG_DEBUG, "PR: abort_ranging: PR not initialized");
 		return;
@@ -1852,3 +1771,165 @@ void wpas_pr_abort_ranging(struct wpa_supplicant *wpa_s)
 }
 
 #endif /* CONFIG_PASN */
+
+
+static void wpas_rtt_ranging_session_timeout(void *eloop_ctx, void *timeout_ctx)
+{
+	struct wpa_supplicant *wpa_s = eloop_ctx;
+
+	wpa_printf(MSG_DEBUG, "RTT: Ranging session timeout - cleaning up");
+
+	/* Stop peer measurement */
+	wpa_drv_stop_peer_measurement(wpa_s);
+
+	/* Free ranging params */
+	wpas_rtt_clear_ranging_params(wpa_s);
+
+	wpas_notify_pr_ranging_terminated(wpa_s, PR_SESSION_END_TIMEOUT);
+}
+
+
+static void wpas_rtt_clear_ranging_params(struct wpa_supplicant *wpa_s)
+{
+	if (wpa_s->rtt_ranging_params) {
+		eloop_cancel_timeout(wpas_rtt_ranging_session_timeout, wpa_s, NULL);
+		os_free(wpa_s->rtt_ranging_params);
+		wpa_s->rtt_ranging_params = NULL;
+	}
+}
+
+
+int wpas_rtt_trigger_ranging(struct wpa_supplicant *wpa_s,
+			     struct pr_pasn_ranging_params *params)
+{
+	struct pr_pasn_ranging_params *rtt_params;
+	u16 channel_width = 0;
+	u32 center_freq1 = 0, center_freq2 = 0;
+	u8 op_class, channel;
+	int ret;
+
+	if (!wpa_s || !params)
+		return -1;
+
+	wpa_printf(MSG_DEBUG, "RTT: Triggering ranging for " MACSTR " freq=%d",
+		   MAC2STR(params->peer_addr), params->freq);
+
+	/* Clear any existing RTT session */
+	wpas_rtt_clear_ranging_params(wpa_s);
+
+	/* Allocate and copy params */
+	rtt_params = os_zalloc(sizeof(*rtt_params));
+	if (!rtt_params)
+		return -1;
+	os_memcpy(rtt_params, params, sizeof(*rtt_params));
+	wpa_s->rtt_ranging_params = rtt_params;
+
+	/* Derive op_class and channel from freq */
+	if (ieee80211_freq_to_channel_ext(rtt_params->freq, 0, CONF_OPER_CHWIDTH_USE_HT,
+					  &op_class, &channel) == NUM_HOSTAPD_MODES) {
+		wpa_printf(MSG_ERROR, "RTT: Failed to derive channel for freq %d",
+			   rtt_params->freq);
+		goto fail;
+	}
+
+	/* Derive center frequencies and channel width (MHz) from op_class */
+	ret = wpas_pr_op_class_to_chan_params(op_class, channel,
+					      &center_freq1, &center_freq2,
+					      &channel_width);
+	if (ret < 0) {
+		wpa_printf(MSG_INFO,
+			   "RTT: Failed to derive channel params for op_class=%u ch=%u",
+			   op_class, channel);
+		goto fail;
+	}
+
+	/* Populate ranging params */
+	rtt_params->ranging_op_class = op_class;
+	rtt_params->channel_width = channel_width;
+	rtt_params->center_freq1 = center_freq1;
+	rtt_params->center_freq2 = center_freq2;
+	rtt_params->format_bw = EDCA_FORMAT_AND_BW_VHT20;
+	rtt_params->ranging_type = PR_EDCA_BASED_RANGING;
+
+	wpa_printf(MSG_DEBUG,
+		   "RTT: Ranging params - op_class=%u, ch_width=%u, format_bw=%u, cf1=%u, cf2=%u",
+		   rtt_params->ranging_op_class, rtt_params->channel_width,
+		   rtt_params->format_bw, rtt_params->center_freq1,
+		   rtt_params->center_freq2);
+
+	/* Call driver operation to start peer measurement */
+	if (wpa_drv_start_peer_measurement(wpa_s, rtt_params->peer_addr,
+					   rtt_params->freq, channel,
+					   channel_width, rtt_params) < 0) {
+		wpa_printf(MSG_INFO, "RTT: Failed to start peer measurement");
+		goto fail;
+	}
+
+	wpa_printf(MSG_DEBUG, "RTT: Successfully triggered ranging measurement");
+
+	/* Start session timeout timer if continuous ranging session time is set */
+	if (rtt_params->continuous_ranging_session_time > 0) {
+		unsigned int timeout_sec, timeout_usec;
+
+		wpa_printf(MSG_DEBUG,
+			   "RTT: Starting ranging session timeout timer for %u ms",
+			   rtt_params->continuous_ranging_session_time);
+		timeout_sec = rtt_params->continuous_ranging_session_time / 1000;
+		timeout_usec = (rtt_params->continuous_ranging_session_time % 1000) * 1000;
+		eloop_register_timeout(timeout_sec, timeout_usec,
+				       wpas_rtt_ranging_session_timeout,
+				       wpa_s, NULL);
+	}
+
+	return 0;
+
+fail:
+	wpas_rtt_clear_ranging_params(wpa_s);
+	return -1;
+}
+
+
+void wpas_rtt_measurement_result(struct wpa_supplicant *wpa_s,
+				 struct peer_measurement_result *result)
+{
+	if (!wpa_s || !result)
+		return;
+
+	wpa_printf(MSG_DEBUG, "RTT: Measurement result for " MACSTR " status=%u",
+		   MAC2STR(result->addr), result->status);
+
+	/* Validate cookie if we have a pending ranging request */
+	if (wpa_s->rtt_ranging_params && result->cookie != 0 &&
+	    wpa_s->rtt_ranging_params->cookie != result->cookie) {
+		wpa_printf(MSG_INFO,
+			   "RTT: Cookie mismatch - expected %llu, got %llu. Ignoring result.",
+			   (unsigned long long) wpa_s->rtt_ranging_params->cookie,
+			   (unsigned long long) result->cookie);
+		return;
+	}
+
+	/* Forward result to upper layer (AIDL RTT Controller) */
+	if (result->ftm.has_data || result->ftm.fail)
+		wpas_notify_pr_measurement_result(wpa_s, result);
+}
+
+
+void wpas_rtt_measurement_complete(struct wpa_supplicant *wpa_s,
+				   struct peer_measurement_complete *complete)
+{
+	if (!wpa_s || !complete)
+		return;
+
+	wpa_printf(MSG_DEBUG, "RTT: Measurement complete cookie=%llu",
+		   (unsigned long long) complete->cookie);
+
+	/* Stop peer measurement */
+	wpa_drv_stop_peer_measurement(wpa_s);
+
+	/* Free ranging params as session is complete */
+	wpas_rtt_clear_ranging_params(wpa_s);
+
+	/* Notify AIDL that ranging is complete */
+	wpas_notify_pr_ranging_complete(wpa_s, complete->cookie);
+	wpas_notify_pr_ranging_terminated(wpa_s, PR_SESSION_END_PEER_COMPLETE);
+}

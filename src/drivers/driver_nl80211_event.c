@@ -4295,7 +4295,7 @@ static void nl80211_assoc_comeback(struct wpa_driver_nl80211_data *drv,
 }
 
 
-#ifdef CONFIG_PR
+#if defined(CONFIG_PR) || defined(CONFIG_NAN)
 
 static void
 nl80211_parse_peer_ftm_result(struct peer_measurement_ftm_result *ftm,
@@ -4568,8 +4568,7 @@ static void nl80211_peer_measurement_result_event(struct i802_bss *bss,
 		os_free((void *) data.peer_measurement_result.ftm.civicloc);
 	}
 }
-
-#endif /* CONFIG_PR */
+#endif /* CONFIG_PR || CONFIG_NAN */
 
 
 #ifdef CONFIG_IEEE80211AX
@@ -5147,14 +5146,14 @@ static void do_process_drv_event(struct i802_bss *bss, int cmd,
 	case NL80211_CMD_INCUMBENT_SIGNAL_DETECT:
 		nl80211_incumbt_sig_intf_event(bss, tb);
 		break;
-#ifdef CONFIG_PR
+#if defined(CONFIG_PR) || defined(CONFIG_NAN)
 	case NL80211_CMD_PEER_MEASUREMENT_RESULT:
 		nl80211_peer_measurement_result_event(bss, tb);
 		break;
 	case NL80211_CMD_PEER_MEASUREMENT_COMPLETE:
 		nl80211_peer_measurement_complete_event(bss, tb);
 		break;
-#endif /* CONFIG_PR */
+#endif /* CONFIG_PR || CONFIG_NAN */
 	default:
 		wpa_dbg(drv->ctx, MSG_DEBUG, "nl80211: Ignored unknown event "
 			"(cmd=%d)", cmd);

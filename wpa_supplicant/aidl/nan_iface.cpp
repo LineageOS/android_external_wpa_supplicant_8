@@ -24,10 +24,12 @@
 using aidl::android::hardware::wifi::supplicant::AidlManager;
 using aidl::android::hardware::wifi::supplicant::kNanDiscoveryMacAddressChanged;
 using aidl::android::hardware::wifi::supplicant::aidl_return_util::validateAndCall;
+using aidl::android::hardware::wifi::supplicant::misc_utils::bytesToHexString;
 using aidl::android::hardware::wifi::supplicant::misc_utils::convertVectorToWpaBuf;
 using aidl::android::hardware::wifi::supplicant::misc_utils::createStatus;
 using aidl::android::hardware::wifi::supplicant::misc_utils::ensureConfigFileExistsAtPath;
 using aidl::android::hardware::wifi::supplicant::misc_utils::kIfaceDriverName;
+using aidl::android::hardware::wifi::supplicant::misc_utils::vectorToHexString;
 using aidl::android::system::wifi::mainline_supplicant::nan_utils::validateNanPublishConfig;
 using aidl::android::system::wifi::mainline_supplicant::nan_utils::validateNanSubscribeConfig;
 using aidl::android::system::wifi::mainline_supplicant::nan_utils::convertAidlNanPublishConfigToInternal;
@@ -55,6 +57,12 @@ using NanPairingAkm =
 	aidl::android::system::wifi::mainline_supplicant::NanPairingAkm;
 using NanSchedule =
 		::aidl::android::system::wifi::mainline_supplicant::NanSchedule;
+
+namespace aidl {
+namespace android {
+namespace system {
+namespace wifi {
+namespace mainline_supplicant {
 
 const std::string kMainlineSupplicantConfigPath =
 	"/apex/com.android.wifi/etc/wpa_supplicant_mainline.conf";
@@ -86,19 +94,6 @@ int setNanConfigParam(struct wpa_supplicant* wpa_s, const char* param, Args... a
 		return 1;
 	}
 	return wpas_nan_set(wpa_s, cmd);
-}
-
-static std::string bytesToHexString(const uint8_t* data, size_t len) {
-    if (!data || len == 0) return "";
-
-    std::stringstream ss;
-    ss << std::hex << std::setfill('0');
-
-    for (size_t i = 0; i < len; ++i) {
-        ss << std::setw(2) << static_cast<int>(data[i]);
-    }
-
-    return ss.str();
 }
 
 void NanIface::enqueue(std::function<void()> task) {
@@ -562,7 +557,7 @@ bool NanIface::isValid()
 
 		if (!wpa_supplicant_add_iface(wpa_global, &iface_params, wpa_s)) {
 			wpa_printf(MSG_ERROR, "Failed to add NAN data iface");
-			wpa_drv_if_remove(wpa_s, WPA_IF_NAN, ifaceName.c_str());
+			wpa_drv_if_remove(wpa_s, WPA_IF_NAN_DATA, ifaceName.c_str());
 			aidl_manager->notifyNanCreateDataInterfaceResponse(ifname, cmdId, nan_status);
 			return;
 		}
@@ -617,19 +612,6 @@ bool NanIface::isValid()
 	return ndk::ScopedAStatus::ok();
 }
 
-static std::string vectorToHexString(const std::vector<uint8_t>& input) {
-    std::stringstream ss;
-    ss << std::hex << std::setfill('0');
-
-    for (uint8_t byte : input) {
-        // std::setw(2) guarantees exactly two characters per byte
-        // This ensures the total length is always even.
-        ss << std::setw(2) << static_cast<int>(byte);
-    }
-
-    return ss.str();
-}
-
 ::ndk::ScopedAStatus NanIface::startPublishRequestInternal(
 	char16_t cmdId, const NanPublishRequest& msg)
 {
@@ -659,7 +641,17 @@ static std::string vectorToHexString(const std::vector<uint8_t>& input) {
 		auto ssi_buf = convertVectorToWpaBuf(msg.baseConfig.serviceSpecificInfo);
 		if (msg.baseConfig.sessionId != 0) {
 			// update publish
-			int ret = wpas_nan_update_publish(wpa_s, msg.baseConfig.sessionId, ssi_buf.get());
+			struct nan_publish_params params =
+				convertAidlNanPublishConfigToInternal(msg);
+			std::string hex_matching_tx = vectorToHexString(msg.baseConfig.txMatchFilter);
+			std::string hex_matching_rx = vectorToHexString(msg.baseConfig.rxMatchFilter);
+			params.match_filter_tx = hex_matching_tx.c_str();
+			params.match_filter_rx = hex_matching_rx.c_str();
+
+			int ret = wpas_nan_update_publish(wpa_s, msg.baseConfig.sessionId,
+						ssi_buf.get(), &params);
+			delete[] params.cipher_suites_list;
+			params.cipher_suites_list = nullptr;
 			if (ret >= 0) {
 				nan_status.status = NanStatusCode::SUCCESS;
 			}
@@ -775,10 +767,27 @@ static std::string vectorToHexString(const std::vector<uint8_t>& input) {
 
 
 		if (msg.baseConfig.sessionId != 0) {
-			// Ignore subscribe update, this feature unsupported.
+			struct nan_subscribe_params params =
+				convertAidlNanSubscribeConfigToInternal(msg);
+			std::string hex_matching_tx = vectorToHexString(msg.baseConfig.txMatchFilter);
+			std::string hex_matching_rx = vectorToHexString(msg.baseConfig.rxMatchFilter);
+			params.match_filter_tx = hex_matching_tx.c_str();
+			params.match_filter_rx = hex_matching_rx.c_str();
+
+			auto ssi_buf =
+				convertVectorToWpaBuf(msg.baseConfig.serviceSpecificInfo);
+
+			int ret = wpas_nan_update_subscribe(
+				wpa_s, msg.baseConfig.sessionId, ssi_buf.get(), &params);
+			if (ret < 0) {
+				nan_status.status = NanStatusCode::INTERNAL_FAILURE;
+				aidl_manager->notifyNanStartSubscribeResponse(
+					ifname, cmdId, nan_status, msg.baseConfig.sessionId);
+				return;
+			}
 			nan_status.status = NanStatusCode::SUCCESS;
-			aidl_manager->notifyNanStartSubscribeResponse(ifname, cmdId, nan_status,
-				msg.baseConfig.sessionId);
+			aidl_manager->notifyNanStartSubscribeResponse(
+				ifname, cmdId, nan_status, msg.baseConfig.sessionId);
 			return;
 		}
 
@@ -1701,3 +1710,9 @@ bool NanIface::isFollowupReceivedIndicationEnabled()
 {
 	return followup_received_indication_;
 }
+
+}  // namespace mainline_supplicant
+}  // namespace wifi
+}  // namespace system
+}  // namespace android
+}  // namespace aidl

@@ -6729,7 +6729,7 @@ DBusMessage * wpas_dbus_handler_nan_update_publish(DBusMessage *message,
 	if (publish_id < 0)
 		goto fail;
 
-	if (nan_de_update_publish(wpa_s->nan_de, publish_id, ssi) < 0)
+	if (nan_de_update_publish(wpa_s->nan_de, publish_id, ssi, NULL) < 0)
 		reply = wpas_dbus_error_unknown_error(
 			message, "error updating NAN USD publish ssi");
 

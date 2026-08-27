@@ -108,12 +108,21 @@ private:
 	ndk::ScopedAStatus setCurrentUserIdentityInternal(uint32_t userId);
 	std::pair<std::shared_ptr<ISupplicantWifiRttController>, ndk::ScopedAStatus>
 		createRttControllerInternal(const std::string& name);
+#ifndef MAINLINE_SUPPLICANT
+	std::pair<std::shared_ptr<ISupplicantNanIface>, ndk::ScopedAStatus> addNanInterfaceInternal(
+		const std::string& ifaceName);
+	ndk::ScopedAStatus removeNanInterfaceInternal(
+		const std::shared_ptr<ISupplicantNanIface>& iface);
+#endif
 	// Raw pointer to the global structure maintained by the core.
 	struct wpa_global* wpa_global_;
 	// Driver name to be used for creating interfaces.
 	static const char kDriverName[];
 	// wpa_supplicant.conf file location on the device.
 	static const char kConfigFilePath[];
+#ifndef MAINLINE_SUPPLICANT
+	std::map<std::string, std::shared_ptr<ISupplicantNanIface>> active_nan_ifaces_;
+#endif
 
 	DISALLOW_COPY_AND_ASSIGN(Supplicant);
 };

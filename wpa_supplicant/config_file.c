@@ -1817,6 +1817,9 @@ static void wpa_config_write_global(FILE *f, struct wpa_config *config)
 		fprintf(f, "pr_pasn_type=%d\n", config->pr_pasn_type);
 	if (config->pr_preferred_role)
 		fprintf(f, "pr_preferred_role=%d\n", config->pr_preferred_role);
+	if (config->nan_ranging_supported != DEFAULT_NAN_RANGING_SUPPORTED)
+		fprintf(f, "nan_ranging_supported=%d\n",
+			config->nan_ranging_supported);
 
 #ifdef CONFIG_PASN
 	if (config->pasn_groups) {

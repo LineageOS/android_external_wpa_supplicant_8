@@ -128,6 +128,11 @@ inline struct nan_publish_params convertAidlNanPublishConfigToInternal(
 	params.announcement_period = 0;	 // 0 = use default
 	params.sync = true;
 	params.close_proximity = in_msg.baseConfig.useRssiThreshold;
+	params.proximity_ranging = in_msg.baseConfig.rangingRequired;
+	params.ranging_interval_ms = in_msg.baseConfig.rangingIntervalMs;
+	params.ranging_indication_type = in_msg.baseConfig.configRangingIndications;
+	params.ingress_distance_cm = in_msg.baseConfig.distanceIngressCm;
+	params.egress_distance_cm = in_msg.baseConfig.distanceEgressCm;
 
 	params.security_capab = NAN_CS_INFO_CAPA_GTK_SUPP_ALL << NAN_CS_INFO_CAPA_GTK_SUPP_POS;
 	params.security_required =
@@ -180,6 +185,18 @@ inline struct nan_subscribe_params convertAidlNanSubscribeConfigToInternal(
 	params.srf_bf_len = 0;
 	params.srf_bf_idx = 0;
 	params.close_proximity = in_msg.baseConfig.useRssiThreshold;
+	params.proximity_ranging = in_msg.baseConfig.rangingRequired;
+	params.ranging_interval_ms = in_msg.baseConfig.rangingIntervalMs;
+	params.ranging_indication_type = in_msg.baseConfig.configRangingIndications;
+	params.ingress_distance_cm = in_msg.baseConfig.distanceIngressCm;
+	params.egress_distance_cm = in_msg.baseConfig.distanceEgressCm;
+
+	wpa_printf(MSG_INFO, "AIDL: convertAidlNanSubscribeConfigToInternal: rangingRequired=%d"
+		" rangingIntervalMs=%d configRangingIndications=0x%x distanceIngressCm=%d"
+		" distanceEgressCm=%d",
+		in_msg.baseConfig.rangingRequired, in_msg.baseConfig.rangingIntervalMs,
+		in_msg.baseConfig.configRangingIndications, in_msg.baseConfig.distanceIngressCm,
+		in_msg.baseConfig.distanceEgressCm);
 
 	return params;
 }

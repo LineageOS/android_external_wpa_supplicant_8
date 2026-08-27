@@ -5997,7 +5997,9 @@ struct wpa_driver_ops {
 	 * @priv: Private driver interface data
 	 */
 	void (*pd_stop)(void *priv);
+#endif /* CONFIG_PR */
 
+#if defined(CONFIG_PR) || defined(CONFIG_NAN)
 	/**
 	 * start_peer_measurement - Start peer measurement (FTM ranging)
 	 * @priv: Private driver interface data
@@ -6023,7 +6025,7 @@ struct wpa_driver_ops {
 	 * resources. Safe to call when no ranging session is active (no-op).
 	 */
 	void (*stop_peer_measurement)(void *priv);
-#endif /* CONFIG_PR */
+#endif /* CONFIG_PR || CONFIG_NAN */
 };
 
 /**

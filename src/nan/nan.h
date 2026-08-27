@@ -802,6 +802,17 @@ struct nan_config {
 	 * @peer_nmi: Peer NMI address
 	 */
 	void (*schedule_changed)(void *ctx, const u8 *peer_nmi);
+
+	/**
+	 * ranging_negotiated - Notify about negotiated NAN ranging parameters
+	 * @ctx: Callback context from cb_ctx
+	 * @peer_addr: MAC address of the peer device
+	 * @is_initiator: true if local device is the ranging initiator, false otherwise
+	 * @negotiated_params: Negotiated ranging parameters
+	 */
+	void (*ranging_negotiated)(void *ctx, const u8 *peer_addr,
+				   bool is_initiator,
+				   struct nan_ranging_params *negotiated_params);
 };
 
 struct nan_data * nan_init(const struct nan_config *cfg);
@@ -894,6 +905,12 @@ int nan_get_status(struct nan_data *nan, char *buf, size_t buflen);
 int nan_peer_dump_ndps_to_buf(struct nan_data *nan, const u8 *addr,
 			      char *buf, size_t buflen);
 void nan_terminate_ndi_ndps(struct nan_data *nan, const u8 *ndi_addr);
+int nan_range_request(struct nan_data *nan, const u8 *peer_addr,
+		      struct nan_ranging_params *params);
+int wpas_pr_op_class_to_chan_params(u8 op_class, u8 op_channel,
+				    u32 *center_freq1,
+				    u32 *center_freq2,
+				    u16 *channel_width);
 
 #ifdef CONFIG_PASN
 int nan_pairing_add_attrs(struct nan_data *nan_data, struct wpabuf *buf);

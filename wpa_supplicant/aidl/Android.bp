@@ -40,6 +40,7 @@ cc_library_static {
         "sta_network.cpp",
         "supplicant.cpp",
         "supplicant_wifi_rtt_controller.cpp",
+        "vendor_nan_iface.cpp",
     ],
     defaults: [
         "libwpa_aidl_cflags_defaults",

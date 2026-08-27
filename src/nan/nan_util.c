@@ -243,6 +243,26 @@ int nan_parse_attrs(struct nan_data *nan, const u8 *data, size_t len,
 			attrs->ndpe = pos;
 			attrs->ndpe_len = attr_len;
 			break;
+		case NAN_ATTR_RANGING:
+			if (attr_len < sizeof(struct nan_attr_ranging))
+				break;
+			attrs->ranging = pos;
+			attrs->ranging_len = attr_len;
+			break;
+		case NAN_ATTR_RANGING_INFO:
+			attrs->ranging_info = pos;
+			attrs->ranging_info_len = attr_len;
+			break;
+		case NAN_ATTR_RANGING_SETUP:
+			if (attr_len < sizeof(struct nan_attr_ranging_setup))
+				break;
+			attrs->ranging_setup = pos;
+			attrs->ranging_setup_len = attr_len;
+			break;
+		case NAN_ATTR_FTM_RANGING_REPORT:
+			attrs->ftm_ranging_report = pos;
+			attrs->ftm_ranging_report_len = attr_len;
+			break;
 		case NAN_ATTR_MASTER_INDICATION:
 		case NAN_ATTR_CLUSTER:
 		case NAN_ATTR_NAN_ATTR_SERVICE_ID_LIST:
@@ -255,11 +275,7 @@ int nan_parse_attrs(struct nan_data *nan, const u8 *data, size_t len,
 		case NAN_ATTR_FURTHER_NAN_SD:
 		case NAN_ATTR_FURTHER_AVAIL_MAP:
 		case NAN_ATTR_COUNTRY_CODE:
-		case NAN_ATTR_RANGING:
 		case NAN_ATTR_CLUSTER_DISCOVERY:
-		case NAN_ATTR_RANGING_INFO:
-		case NAN_ATTR_RANGING_SETUP:
-		case NAN_ATTR_FTM_RANGING_REPORT:
 		case NAN_ATTR_EXT_WLAN_INFRA:
 		case NAN_ATTR_EXT_P2P_OPER:
 		case NAN_ATTR_EXT_IBSS:
@@ -516,6 +532,8 @@ static u16 nan_add_avail_entry(struct nan_data *nan,
 			       u8 prim_chan_bm, struct wpabuf *buf)
 {
 	u16 ctrl;
+	wpa_printf(MSG_DEBUG, "NAN: nan_add_avail_entry: type=%u op_class=%u chan_bm=0x%x",
+		   type, op_class, chan_bm);
 	u8 chan_ctrl;
 	u8 *len_ptr;
 	u8 nss = BITS(nan->cfg->dev_capa.n_antennas, NAN_DEV_CAPA_RX_ANT_MASK,
@@ -564,66 +582,83 @@ static u16 nan_add_avail_entry(struct nan_data *nan,
 }
 
 
-int nan_get_chan_bm(struct nan_data *nan, const struct nan_sched_chan *chan,
-		    u8 *op_class, u16 *chan_bm, u16 *pri_chan_bm)
+int nan_get_chan_info(struct nan_data *nan, const struct nan_sched_chan *chan,
+		      u8 *op_class, u8 *channel)
 {
-	u8 channel;
 	enum hostapd_hw_mode mode;
-	int ret, sec_channel_offset;
-	int freq_offsset = chan->freq - chan->center_freq1;
-	u32 idx;
+	int freq_offset = chan->freq - chan->center_freq1;
+	int sec_channel_offset;
 	enum oper_chan_width bandwidth;
 
 	switch (chan->bandwidth) {
 	case 20:
 	case 40:
 	default:
-		*pri_chan_bm = 0;
 		bandwidth = CONF_OPER_CHWIDTH_USE_HT;
 		break;
 	case 80:
 		bandwidth = CONF_OPER_CHWIDTH_80MHZ;
-
-		idx = (freq_offsset + 30) / 20;
-		*pri_chan_bm = BIT(idx);
 		break;
 	case 160:
-		if (chan->center_freq2) {
+		if (chan->center_freq2)
 			bandwidth = CONF_OPER_CHWIDTH_80P80MHZ;
-
-			/* TODO: Need to support auxiliary channel bitmap */
-			idx = (freq_offsset + 30) / 20;
-			*pri_chan_bm = BIT(idx);
-		} else {
+		else
 			bandwidth = CONF_OPER_CHWIDTH_160MHZ;
-			idx = (freq_offsset + 70) / 20;
-			*pri_chan_bm = BIT(idx);
-		}
 		break;
 	}
 
-	if (freq_offsset > 0)
+	if (freq_offset > 0)
 		sec_channel_offset = 1;
-	else if (freq_offsset < 0)
+	else if (freq_offset < 0)
 		sec_channel_offset = -1;
 	else
 		sec_channel_offset = 0;
 
-	wpa_printf(MSG_DEBUG,
-		   "NAN: Get chan bm: freq=%d, center_freq1=%d, bandwidth=%u, sec_channel_offset=%d",
-		   chan->freq, chan->center_freq1, chan->bandwidth,
-		   freq_offsset);
-
-	/* For bandwidths >= 80 need to use the center frequency */
 	mode = ieee80211_freq_to_channel_ext(bandwidth ==
 					     CONF_OPER_CHWIDTH_USE_HT ?
 					     chan->freq : chan->center_freq1,
 					     sec_channel_offset,
-					     bandwidth, op_class, &channel);
+					     bandwidth, op_class, channel);
 	if (mode == NUM_HOSTAPD_MODES) {
-		wpa_printf(MSG_DEBUG,
-			   "NAN: Cannot get channel and op_class");
+		wpa_printf(MSG_DEBUG, "NAN: Cannot get channel and op_class");
 		return -1;
+	}
+
+	return 0;
+}
+
+
+int nan_get_chan_bm(struct nan_data *nan, const struct nan_sched_chan *chan,
+		    u8 *op_class, u16 *chan_bm, u16 *pri_chan_bm)
+{
+	u8 channel;
+	int ret;
+	int freq_offset = chan->freq - chan->center_freq1;
+	u32 idx;
+
+	if (nan_get_chan_info(nan, chan, op_class, &channel) < 0)
+		return -1;
+
+	switch (chan->bandwidth) {
+	case 20:
+	case 40:
+	default:
+		*pri_chan_bm = 0;
+		break;
+	case 80:
+		idx = (freq_offset + 30) / 20;
+		*pri_chan_bm = BIT(idx);
+		break;
+	case 160:
+		if (chan->center_freq2) {
+			/* TODO: Need to support auxiliary channel bitmap */
+			idx = (freq_offset + 30) / 20;
+			*pri_chan_bm = BIT(idx);
+		} else {
+			idx = (freq_offset + 70) / 20;
+			*pri_chan_bm = BIT(idx);
+		}
+		break;
 	}
 
 	wpa_printf(MSG_DEBUG, "NAN: Derived op_class=%u, channel=%u",
@@ -2040,4 +2075,213 @@ void nan_add_kde_hdr(struct wpabuf *buf, u32 kde, size_t data_len)
 	wpabuf_put_u8(buf, WLAN_EID_VENDOR_SPECIFIC);
 	wpabuf_put_u8(buf, RSN_SELECTOR_LEN + data_len);
 	RSN_SELECTOR_PUT(wpabuf_put(buf, RSN_SELECTOR_LEN), kde);
+}
+
+
+void nan_add_ranging_attr(struct nan_data *nan, struct nan_peer *peer,
+			  struct wpabuf *buf)
+{
+	struct nan_attr_ranging *ranging;
+
+	wpa_printf(MSG_DEBUG, "NAN: Add Ranging Attribute");
+
+	/* Attribute Header: ID (1) + Length (2) */
+	wpabuf_put_u8(buf, NAN_ATTR_RANGING);
+	wpabuf_put_le16(buf, sizeof(*ranging));
+
+	ranging = wpabuf_put(buf, sizeof(*ranging));
+	if (!ranging)
+		return;
+
+	os_memcpy(ranging->peer_addr, peer->nmi_addr, ETH_ALEN);
+	/* map_control - Default value 0, protocol - FTM(1)*/
+	ranging->map_control = 0;
+	ranging->ranging_protocol = 1;
+}
+
+
+void nan_add_ranging_setup_attr(struct nan_data *nan, struct nan_peer *peer,
+				struct wpabuf *buf)
+{
+	struct nan_attr_ranging_setup *setup;
+	u16 len = sizeof(*setup);
+	u8 ctrl = 0;
+	u32 ftm_val = 0;
+	u8 *ftm_ptr;
+	bool is_resp = (peer->ranging_setup.state == NAN_RANGING_STATE_RESP_SENT);
+
+	wpa_printf(MSG_DEBUG, "NAN: Add Ranging Setup Attribute");
+
+	if (peer->ranging_setup.state == NAN_RANGING_STATE_RESP_SENT ||
+	    peer->ranging_setup.state == NAN_RANGING_STATE_REQ_SENT) {
+		ctrl |= NAN_RANGING_SETUP_CTRL_FTM_PARAMS_PRESENT;
+		len += NAN_FTM_PARAM_LEN;
+	}
+
+	/* Attribute Header: ID (1) + Length (2) */
+	wpabuf_put_u8(buf, NAN_ATTR_RANGING_SETUP);
+	wpabuf_put_le16(buf, len);
+
+	setup = wpabuf_put(buf, sizeof(*setup));
+	if (!setup)
+		return;
+
+	setup->dialog_token = peer->ranging_setup.dialog_token;
+
+	if (peer->ranging_setup.state == NAN_RANGING_STATE_REQ_SENT) {
+		setup->type_and_status = NAN_RANGING_SETUP_TYPE_REQUEST;
+	} else if (is_resp) {
+		setup->type_and_status = NAN_RANGING_SETUP_TYPE_RESPONSE;
+		setup->type_and_status |=
+			(peer->ranging_setup.status << NAN_RANGING_SETUP_STATUS_SHIFT);
+	} else {
+		/* Termination? */
+		setup->type_and_status = NAN_RANGING_SETUP_TYPE_TERMINATION;
+	}
+
+	setup->reason_code = peer->ranging_setup.reason;
+	setup->ranging_control = ctrl;
+
+	if (ctrl & NAN_RANGING_SETUP_CTRL_FTM_PARAMS_PRESENT) {
+		/*
+		 * IEEE 802.11-2024 Section 9.4.2.166 & 11.21.6:
+		 * - Burst Duration (Table 9-322):
+		 *     Request:  15 = No preference
+		 *     Response: 8  = 16 ms (allocated burst duration, cannot be 0 or 15)
+		 * - Min Delta FTM:
+		 *     Request:  0 = No preference (or non-zero in 100 us units)
+		 *     Response: 1 = 100 us (cannot be 0 for responding STA)
+		 * - FTMs Per Burst:
+		 *     Default 8 frames per burst (cannot be 0 for responding STA)
+		 * - Format And Bandwidth (Table 9-325):
+		 *     80 MHz -> 13 (VHT 80 MHz)
+		 *     40 MHz -> 12 (VHT 40 MHz)
+		 *     20 MHz -> 10 (VHT 20 MHz)
+		 */
+		u8 duration = peer->ranging_setup.params.burst_duration ?
+			peer->ranging_setup.params.burst_duration : (is_resp ? 8 : 15);
+		u8 delta = peer->ranging_setup.params.min_delta_ftm ?
+			peer->ranging_setup.params.min_delta_ftm : (is_resp ? 1 : 0);
+		u8 ftms = peer->ranging_setup.params.burst_size ?
+			peer->ranging_setup.params.burst_size : 8;
+		u8 format;
+
+		switch (peer->ranging_setup.params.bw) {
+		case 80:
+			format = 13; /* VHT 80 MHz */
+			break;
+		case 40:
+			format = 12; /* VHT 40 MHz */
+			break;
+		case 20:
+		default:
+			format = 10; /* VHT 20 MHz */
+			break;
+		}
+
+		ftm_val |= (duration & NAN_FTM_PARAM_DURATION_MASK) <<
+			NAN_FTM_PARAM_DURATION_SHIFT;
+		ftm_val |= (delta & NAN_FTM_PARAM_DELTA_MASK) <<
+			NAN_FTM_PARAM_DELTA_SHIFT;
+		ftm_val |= (ftms & NAN_FTM_PARAM_FTMS_MASK) <<
+			NAN_FTM_PARAM_FTMS_SHIFT;
+		ftm_val |= (format & NAN_FTM_PARAM_FORMAT_MASK) <<
+			NAN_FTM_PARAM_FORMAT_SHIFT;
+
+		ftm_ptr = wpabuf_put(buf, 3);
+		if (ftm_ptr) {
+			ftm_ptr[0] = ftm_val & 0xFF;
+			ftm_ptr[1] = (ftm_val >> 8) & 0xFF;
+			ftm_ptr[2] = (ftm_val >> 16) & 0xFF;
+		}
+	}
+}
+
+
+/**
+ * wpas_pr_op_class_to_chan_params - Derive center freq and width from op_class
+ */
+int wpas_pr_op_class_to_chan_params(u8 op_class, u8 op_channel,
+				    u32 *center_freq1,
+				    u32 *center_freq2,
+				    u16 *channel_width)
+{
+	int control_freq, bw, offset = 0;
+	int half_bw, block_pos;
+
+	if (!center_freq1 || !center_freq2 || !channel_width)
+		return -1;
+
+	*center_freq1 = 0;
+	*center_freq2 = 0;
+	*channel_width = 0;
+
+	/* 80+80 MHz: center_freq2 is unknown from primary channel alone */
+	if (op_class == 130 || op_class == 135) {
+		wpa_printf(MSG_DEBUG,
+			   "PR: op_class %u (80+80 MHz) not supported, center_freq2 cannot be determined",
+			   op_class);
+		return -1;
+	}
+
+	control_freq = ieee80211_chan_to_freq(NULL, op_class, op_channel);
+	if (control_freq < 0) {
+		wpa_printf(MSG_DEBUG, "PR: Invalid op_class=%u channel=%u",
+			   op_class, op_channel);
+		return -1;
+	}
+
+	bw = op_class_to_bandwidth(op_class);
+
+	/*
+	 * 2.4 GHz 40 MHz: channels are 5 MHz apart so the generic offset
+	 * formula does not apply. Handle upper (op_class 83) and lower
+	 * (op_class 84) secondary channel directions explicitly.
+	 */
+	if (op_class == 83) {
+		*center_freq1 = control_freq + 10;
+		*channel_width = 40;
+		return 0;
+	}
+	if (op_class == 84) {
+		*center_freq1 = control_freq - 10;
+		*channel_width = 40;
+		return 0;
+	}
+
+	if (bw == 20) {
+		*center_freq1 = control_freq;
+		*channel_width = 20;
+		return 0;
+	}
+
+	/*
+	 * For 5 GHz and 6 GHz wider bandwidths, compute the primary channel's
+	 * position (in 20 MHz steps) within its band segment, then derive
+	 * center_freq1 using the formula:
+	 *   center_freq1 = control_freq + (bw/2 - 10) -
+	 *			(offset & (bw/20 - 1)) * 20
+	 */
+	if (control_freq >= 5955)
+		offset = (control_freq - 5955) / 20;
+	else if (control_freq >= 5745)
+		offset = (control_freq - 5745) / 20;
+	else if (control_freq >= 5180)
+		offset = (control_freq - 5180) / 20;
+
+	/* Distance from the primary channel to the center of the BW block */
+	half_bw = bw / 2 - 10;
+
+	/* Position of the primary channel within its BW block (in 20 MHz steps)
+	 */
+	block_pos = offset & (bw / 20 - 1);
+
+	/* Center = primary channel + half-BW offset - position within block */
+	*center_freq1 = control_freq + half_bw - block_pos * 20;
+	*channel_width = bw;
+
+	wpa_printf(MSG_DEBUG, "PR: op_class=%u ch=%u -> freq=%d cf1=%u bw=%d",
+		   op_class, op_channel, control_freq, *center_freq1, bw);
+
+	return 0;
 }

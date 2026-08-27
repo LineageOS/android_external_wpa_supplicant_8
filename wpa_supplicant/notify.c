@@ -1525,7 +1525,9 @@ void wpas_notify_nan_discovery_result(struct wpa_supplicant *wpa_s,
 				      bool pairing_verification,
 				      u16 pbm,
 				      const u8* nonce,
-				      const u8* tag)
+				      const u8* tag,
+				      int ranging_measurement_mm,
+				      int ranging_indication_type)
 {
 	char *ssi_hex, *pmkid_hex = NULL, *match_filter_hex = NULL;
 	char *cipher_suites_str = NULL;
@@ -1613,7 +1615,9 @@ err:
 		res->subscribe_id, res->peer_publish_id, res->peer_addr,
 		res->fsd, res->ssi, res->ssi_len,
 		match_filter, match_filter_len, pairing_setup, pairing_cache,
-		pairing_verification, pbm, nonce, tag);
+		pairing_verification, pbm, nonce, tag,
+		ranging_measurement_mm, ranging_indication_type,
+		res->peer_ranging_req);
 
 	wpas_dbus_signal_nan_discovery_result(wpa_s,
 					      res->srv_proto_type,
