@@ -608,6 +608,11 @@ ndk::ScopedAStatus SupplicantWifiRttController::rangeRequestInternal(
 ndk::ScopedAStatus SupplicantWifiRttController::rangeCancelInternal(
 	int32_t cmdId, const std::vector<MacAddress>& addrs)
 {
+	if (current_cmd_id_ == -1) {
+		wpa_printf(MSG_INFO, "There is no active ranging session to cancel");
+		return createStatus(SupplicantStatusCode::FAILURE_OP_NOT_AVAILABLE);
+	}
+
 	if (current_cmd_id_ != cmdId) {
 		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
 	}
