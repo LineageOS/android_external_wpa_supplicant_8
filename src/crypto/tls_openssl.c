@@ -5926,7 +5926,23 @@ int tls_connection_set_params(void *tls_ctx, struct tls_connection *conn,
 	}
 
 	if (!params->openssl_ecdh_curves) {
-#ifndef OPENSSL_IS_BORINGSSL
+#ifdef OPENSSL_IS_BORINGSSL
+		if (!(params->flags &
+		      (TLS_CONN_SUITEB | TLS_CONN_SUITEB_NO_ECDH))) {
+			static const int default_groups[] = {
+				NID_X25519,
+				NID_X9_62_prime256v1,
+				NID_secp384r1,
+			};
+
+			if (SSL_set1_groups(conn->ssl, default_groups,
+					    ARRAY_SIZE(default_groups)) != 1) {
+				wpa_printf(MSG_INFO,
+					   "OpenSSL: Failed to set default classical ECDHE groups");
+				return -1;
+			}
+		}
+#else /* !OPENSSL_IS_BORINGSSL */
 #ifndef OPENSSL_NO_EC
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
 		if (SSL_set_ecdh_auto(conn->ssl, 1) != 1) {
