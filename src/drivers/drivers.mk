@@ -49,6 +49,9 @@ endif
 ifdef CONFIG_DRIVER_NL80211_SYNA
 DRV_CFLAGS += -DCONFIG_DRIVER_NL80211_SYNA
 endif
+ifdef CONFIG_DRIVER_NL80211_UNISOC
+DRV_CFLAGS += -DCONFIG_DRIVER_NL80211_UNISOC
+endif
 NEED_SME=y
 NEED_AP_MLME=y
 NEED_NETLINK=y
@@ -82,14 +85,6 @@ DRV_OBJS += src/drivers/driver_none.c
 endif
 
 ##### PURE AP DRIVERS
-
-ifdef CONFIG_DRIVER_ATHEROS
-DRV_AP_CFLAGS += -DCONFIG_DRIVER_ATHEROS
-DRV_AP_OBJS += src/drivers/driver_atheros.c
-CONFIG_L2_PACKET=linux
-NEED_NETLINK=y
-NEED_LINUX_IOCTL=y
-endif
 
 ##### PURE CLIENT DRIVERS
 
@@ -167,6 +162,7 @@ endif
 else
   ifdef CONFIG_LIBNL_TINY
     DRV_LIBS += -lnl-tiny
+    DRV_CFLAGS += -I/usr/include/libnl-tiny
   else
     DRV_LIBS += -lnl
     DRV_LIBS += -lnl-genl

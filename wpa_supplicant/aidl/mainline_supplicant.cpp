@@ -19,6 +19,7 @@ using aidl::android::hardware::wifi::supplicant::misc_utils::createStatus;
 using aidl::android::hardware::wifi::supplicant::misc_utils::ensureConfigFileExistsAtPath;
 using aidl::android::hardware::wifi::supplicant::misc_utils::kIfaceDriverName;
 using aidl::android::system::wifi::mainline_supplicant::ISupplicantNanIface;
+using aidl::android::system::wifi::mainline_supplicant::NanIface;
 
 const std::string kMainlineSupplicantConfigPath =
 	"/apex/com.android.wifi/etc/wpa_supplicant_mainline.conf";
@@ -45,12 +46,13 @@ bool MainlineSupplicant::isValid() {
 
 ::ndk::ScopedAStatus MainlineSupplicant::addNanInterface(
 	const std::string& in_ifaceName,
+	const std::array<uint8_t, 6>& macAddr,
 	std::shared_ptr<ISupplicantNanIface>* _aidl_return)
 {
 	return validateAndCall(
 		this, SupplicantStatusCode::FAILURE_IFACE_INVALID,
 		&MainlineSupplicant::addNanInterfaceInternal, _aidl_return,
-		in_ifaceName);
+		in_ifaceName, macAddr);
 }
 
 ::ndk::ScopedAStatus MainlineSupplicant::removeNanInterface(
@@ -69,11 +71,19 @@ bool MainlineSupplicant::isValid() {
 	}
 
 	std::string nan_iface_name = in_ifaceName.substr(0, pos);
+	std::string primary_iface_name = in_ifaceName.substr(pos + 1);
 	struct wpa_supplicant* wpa_s =
 		wpa_supplicant_get_iface(wpa_global_, nan_iface_name.c_str());
 	if (!wpa_s) {
 		wpa_printf(MSG_ERROR, "Interface %s does not exist",
 			nan_iface_name.c_str());
+		return createStatus(SupplicantStatusCode::FAILURE_IFACE_UNKNOWN);
+	}
+	struct wpa_supplicant* primary_wpa_s =
+		wpa_supplicant_get_iface(wpa_global_, primary_iface_name.c_str());
+	if (!primary_wpa_s) {
+		wpa_printf(MSG_ERROR, "Primary interface %s does not exist",
+			primary_iface_name.c_str());
 		return createStatus(SupplicantStatusCode::FAILURE_IFACE_UNKNOWN);
 	}
 
@@ -84,6 +94,10 @@ bool MainlineSupplicant::isValid() {
 	}
 
 	active_nan_ifaces_.erase(nan_iface_name);
+	if (wpa_drv_if_remove(primary_wpa_s, WPA_IF_NAN, nan_iface_name.c_str())) {
+		wpa_printf(MSG_ERROR, "Failed to remove NAN iface %s in WPA driver",
+			nan_iface_name.c_str());
+	}
 
 	wpa_printf(MSG_INFO, "Interface %s was removed successfully",
 		nan_iface_name.c_str());
@@ -110,7 +124,8 @@ MainlineSupplicant::getVendorSupplicantInternal()
 }
 
 std::pair<std::shared_ptr<ISupplicantNanIface>, ndk::ScopedAStatus>
-MainlineSupplicant::addNanInterfaceInternal(const std::string& ifaceName)
+MainlineSupplicant::addNanInterfaceInternal(
+	const std::string& ifaceName, const std::array<uint8_t, 6>& macAddr)
 {
 	u8 addr[ETH_ALEN];
 	size_t pos = ifaceName.find('-');
@@ -152,9 +167,17 @@ MainlineSupplicant::addNanInterfaceInternal(const std::string& ifaceName)
 			createStatus(SupplicantStatusCode::FAILURE_UNKNOWN)};
 	}
 
+	if (is_multicast_ether_addr(macAddr.data())) {
+		wpa_printf(
+			MSG_ERROR, "Invalid MAC address: must be a unicast address");
+		return {
+			nullptr,
+			createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID)};
+	}
+
 	if (wpa_drv_if_add(
-		wpa_s, WPA_IF_NAN, nan_iface_name.c_str(), NULL, NULL, NULL, addr,
-		NULL) < 0) {
+		wpa_s, WPA_IF_NAN, nan_iface_name.c_str(), macAddr.data(), NULL, NULL,
+		addr, NULL) < 0) {
 		wpa_printf(MSG_ERROR, "Failed to create NAN iface");
 		return {
 			nullptr,
@@ -168,7 +191,7 @@ MainlineSupplicant::addNanInterfaceInternal(const std::string& ifaceName)
 	iface_params.confname = kMainlineSupplicantConfigPath.c_str();
 
 	struct wpa_supplicant* nan_wpa_s =
-		wpa_supplicant_add_iface(wpa_global_, &iface_params, NULL);
+		wpa_supplicant_add_iface(wpa_global_, &iface_params, wpa_s);
 	if (!nan_wpa_s) {
 		wpa_drv_if_remove(wpa_s, WPA_IF_NAN, nan_iface_name.c_str());
 		wpa_printf(

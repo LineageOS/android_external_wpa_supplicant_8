@@ -8,22 +8,28 @@
 
 #include "includes.h"
 #include "common.h"
-#include "nan.h"
-#include "nan_i.h"
-#include "eloop.h"
+#include "utils/eloop.h"
+#include "utils/bitfield.h"
 #include "common/ieee802_11_common.h"
 #include "pasn/pasn_common.h"
+#include "nan.h"
+#include "nan_i.h"
+#include "drivers/driver.h"
 
-#define NAN_MAX_PEERS   32
+#define NAN_MAX_PEERS 32
 #define NAN_MAX_NAF_LEN 1024
 
 #define NAN_NDP_SETUP_TIMEOUT_LONG  30
 #define NAN_NDP_SETUP_TIMEOUT_SHORT 2
 
 static void nan_peer_state_timeout(void *eloop_ctx, void *timeout_ctx);
+static void nan_idle_period_timeout(void *eloop_ctx, void *timeout_ctx);
 static void nan_ndp_disconnected(struct nan_data *nan, struct nan_peer *peer,
 				 enum nan_reason reason,
 				 bool locally_generated);
+static void nan_set_peer_timeout(struct nan_data *nan, struct nan_peer *peer,
+				 unsigned int sec, unsigned int usec);
+
 
 struct nan_data * nan_init(const struct nan_config *cfg)
 {
@@ -38,7 +44,7 @@ struct nan_data * nan_init(const struct nan_config *cfg)
 
 	if (cfg->pairing_cfg.pairing_verification &&
 	    nan_nira_get_tag_nonce(cfg, nan->nira_nonce, nan->nira_tag) < 0) {
-		wpa_printf(MSG_DEBUG, "NAN: Failed to get NIRA tag and nonce");
+		wpa_printf(MSG_INFO, "NAN: Failed to get NIRA tag and nonce");
 		os_free(nan);
 		return NULL;
 	}
@@ -53,7 +59,7 @@ struct nan_data * nan_init(const struct nan_config *cfg)
 	nan->initiator_pmksa = pasn_initiator_pmksa_cache_init();
 	nan->responder_pmksa = pasn_responder_pmksa_cache_init();
 	if (!nan->initiator_pmksa || !nan->responder_pmksa) {
-		wpa_printf(MSG_DEBUG,
+		wpa_printf(MSG_INFO,
 			   "NAN: Failed to initialize PASN PMKSA cache");
 		nan_deinit(nan);
 		return NULL;
@@ -62,13 +68,13 @@ struct nan_data * nan_init(const struct nan_config *cfg)
 
 	dl_list_init(&nan->peer_list);
 
-	wpa_printf(MSG_DEBUG, "NAN: initialized");
+	wpa_printf(MSG_DEBUG, "NAN: Initialized");
 
 	return nan;
 }
 
 
-static void nan_peer_flush_avail(struct nan_peer_info *info)
+void nan_peer_flush_avail(struct nan_peer_info *info)
 {
 	nan_flush_avail_entries(&info->avail_entries);
 }
@@ -98,12 +104,54 @@ static void nan_peer_flush_elem_container(struct nan_peer_info *info)
 }
 
 
+static void nan_peer_flush_ulw(struct nan_peer_info *info)
+{
+	struct nan_ulw_entry *cur, *next;
+
+	dl_list_for_each_safe(cur, next, &info->ulw,
+			      struct nan_ulw_entry, list) {
+		dl_list_del(&cur->list);
+		os_free(cur);
+	}
+}
+
+
+static struct wpabuf *
+nan_peer_build_ulw_attrs(const struct nan_peer_info *info)
+{
+	struct nan_ulw_entry *entry;
+	struct wpabuf *buf;
+	size_t len = 0;
+
+	if (dl_list_empty(&info->ulw))
+		return NULL;
+
+	dl_list_for_each(entry, &info->ulw, struct nan_ulw_entry, list)
+		len += NAN_ATTR_HDR_LEN + entry->len;
+
+	buf = wpabuf_alloc(len);
+	if (!buf) {
+		wpa_printf(MSG_INFO,
+			   "NAN: Failed to allocate buffer for ULW attributes");
+		return NULL;
+	}
+
+	dl_list_for_each(entry, &info->ulw, struct nan_ulw_entry, list) {
+		wpabuf_put_u8(buf, NAN_ATTR_UNALIGNED_SCHEDULE);
+		wpabuf_put_le16(buf, entry->len);
+		wpabuf_put_data(buf, entry->data, entry->len);
+	}
+
+	return buf;
+}
+
+
 static void nan_ndp_setup_stop(struct nan_data *nan, struct nan_peer *peer)
 {
 	eloop_cancel_timeout(nan_peer_state_timeout, nan, peer);
 	nan_ndp_setup_reset(nan, peer);
 
-	/* need to also remove the NDL if no active NDPs */
+	/* Need to also remove the NDL if no active NDPs */
 	if (dl_list_empty(&peer->ndps))
 		nan_ndl_reset(nan, peer);
 }
@@ -116,7 +164,51 @@ static void nan_peer_flush_sec(struct nan_peer_info *info)
 	dl_list_for_each_safe(cur, next, &info->sec,
 			      struct nan_peer_sec_info_entry, list) {
 		dl_list_del(&cur->list);
-		os_free(cur);
+		bin_clear_free(cur, sizeof(*cur));
+	}
+}
+
+
+static void nan_peer_del_sec_entry(struct nan_peer_info *info,
+				   const u8 *peer_ndi)
+{
+	struct nan_peer_sec_info_entry *cur, *next;
+
+	dl_list_for_each_safe(cur, next, &info->sec,
+			      struct nan_peer_sec_info_entry, list) {
+		if (!ether_addr_equal(cur->peer_ndi, peer_ndi))
+			continue;
+
+		wpa_printf(MSG_DEBUG,
+			   "NAN: Removing sec entry for peer_ndi=" MACSTR
+			   " local_ndi=" MACSTR,
+			   MAC2STR(peer_ndi), MAC2STR(cur->local_ndi));
+		dl_list_del(&cur->list);
+		bin_clear_free(cur, sizeof(*cur));
+	}
+}
+
+
+static void nan_remove_group_keys(struct nan_data *nan, struct nan_peer *peer)
+{
+	if (peer->igtk_id) {
+		if (nan->cfg->set_group_key(nan->cfg->cb_ctx, WPA_ALG_NONE,
+					    peer->nmi_addr, peer->igtk_id, NULL,
+					    NULL, 0, KEY_FLAG_GROUP))
+			wpa_printf(MSG_DEBUG,
+				   "NAN: Failed to clear Rx IGTK for peer "
+				   MACSTR, MAC2STR(peer->nmi_addr));
+		peer->igtk_id = 0;
+	}
+
+	if (peer->bigtk_id) {
+		if (nan->cfg->set_group_key(nan->cfg->cb_ctx, WPA_ALG_NONE,
+					    peer->nmi_addr, peer->bigtk_id,
+					    NULL, NULL, 0, KEY_FLAG_GROUP))
+			wpa_printf(MSG_DEBUG,
+				   "NAN: Failed to clear Rx BIGTK for peer "
+				   MACSTR, MAC2STR(peer->nmi_addr));
+		peer->bigtk_id = 0;
 	}
 }
 
@@ -134,7 +226,7 @@ static void nan_del_peer(struct nan_data *nan, struct nan_peer *peer)
 
 		/* TODO: tear down active NDPs */
 		wpa_printf(MSG_DEBUG,
-			   "NAN: Peer delete while there are active ndps");
+			   "NAN: Peer delete while there are active NDPs");
 
 		dl_list_for_each_safe(ndp, tndp, &peer->ndps,
 				      struct nan_ndp, list) {
@@ -145,8 +237,7 @@ static void nan_del_peer(struct nan_data *nan, struct nan_peer *peer)
 
 	if (peer->ndp_setup.ndp) {
 		wpa_printf(MSG_DEBUG,
-			   "NAN: Peer delete while ndp setup is WIP");
-
+			   "NAN: Peer delete while NDP setup is WIP");
 		nan_ndp_setup_stop(nan, peer);
 	}
 
@@ -155,10 +246,15 @@ static void nan_del_peer(struct nan_data *nan, struct nan_peer *peer)
 	nan_bootstrap_reset(nan, peer);
 	dl_list_del(&peer->list);
 	nan_peer_flush_avail(&peer->info);
+	nan_peer_flush_ulw(&peer->info);
 	nan_peer_flush_dev_capa(&peer->info);
 	nan_peer_flush_elem_container(&peer->info);
+	nan_remove_group_keys(nan, peer);
+
 	nan_ndl_reset(nan, peer);
 	nan_peer_flush_sec(&peer->info);
+	eloop_cancel_timeout(nan_peer_state_timeout, nan, peer);
+	eloop_cancel_timeout(nan_ranging_state_timeout, nan, peer);
 	nan_pairing_deinit_peer(peer);
 	os_free(peer);
 }
@@ -176,21 +272,107 @@ static void nan_peer_clear_all(struct nan_data *nan)
 
 void nan_deinit(struct nan_data *nan)
 {
-	wpa_printf(MSG_DEBUG, "NAN: deinit");
+	if (!nan)
+		return;
+
+	wpa_printf(MSG_DEBUG, "NAN: Deinit");
+
+	nan_stop(nan);
+	nan_flush(nan);
+
 #ifdef CONFIG_PASN
 	pasn_initiator_pmksa_cache_deinit(nan->initiator_pmksa);
 	pasn_responder_pmksa_cache_deinit(nan->responder_pmksa);
 #endif /* CONFIG_PASN */
+	wpabuf_free(nan->sched.elems);
 	os_free(nan->cfg);
 	os_free(nan);
 }
 
 
-int nan_start(struct nan_data *nan, struct nan_cluster_config *config)
+static int nan_gen_igtk(struct nan_data *nan)
+{
+	u8 tsc[RSN_PN_LEN];
+	enum wpa_alg alg;
+	int cipher;
+
+	if (((nan->cfg->security_capab & NAN_CS_INFO_CAPA_GTK_SUPP_MASK) >>
+	     NAN_CS_INFO_CAPA_GTK_SUPP_POS) == NAN_CS_INFO_CAPA_GTK_SUPP_NONE)
+		return 0;
+
+	if (nan->cfg->security_capab &
+	    NAN_CS_INFO_CAPA_IGTK_USE_NCS_BIP_GMAC_256) {
+		alg = WPA_ALG_BIP_GMAC_256;
+		cipher = WPA_CIPHER_BIP_GMAC_256;
+	} else {
+		alg = WPA_ALG_BIP_CMAC_128;
+		cipher = WPA_CIPHER_AES_128_CMAC;
+	}
+
+	nan->igtk.igtk_len = wpa_cipher_key_len(cipher);
+	nan->igtk_id = 4;
+	if (os_get_random(nan->igtk.igtk, nan->igtk.igtk_len) < 0)
+		return -1;
+	os_memset(tsc, 0, sizeof(tsc));
+	if (nan->cfg->set_group_key(nan->cfg->cb_ctx, alg, broadcast_ether_addr,
+				    nan->igtk_id, tsc, nan->igtk.igtk,
+				    nan->igtk.igtk_len,
+				    KEY_FLAG_GROUP_TX_DEFAULT) < 0) {
+		wpa_printf(MSG_INFO, "NAN: Failed to install own IGTK");
+		return -1;
+	}
+
+	wpa_hexdump_key(MSG_DEBUG, "NAN: New own IGTK", nan->igtk.igtk,
+			nan->igtk.igtk_len);
+	return 0;
+}
+
+
+static int nan_gen_bigtk(struct nan_data *nan)
+{
+	u8 tsc[RSN_PN_LEN];
+	enum wpa_alg alg;
+	int cipher;
+
+	if (((nan->cfg->security_capab & NAN_CS_INFO_CAPA_GTK_SUPP_MASK) >>
+	     NAN_CS_INFO_CAPA_GTK_SUPP_POS) != NAN_CS_INFO_CAPA_GTK_SUPP_ALL) {
+		wpa_printf(MSG_DEBUG, "NAN: BIGTK not supported");
+		return 0;
+	}
+
+	if (nan->cfg->security_capab &
+	    NAN_CS_INFO_CAPA_IGTK_USE_NCS_BIP_GMAC_256) {
+		alg = WPA_ALG_BIP_GMAC_256;
+		cipher = WPA_CIPHER_BIP_GMAC_256;
+	} else {
+		alg = WPA_ALG_BIP_CMAC_128;
+		cipher = WPA_CIPHER_AES_128_CMAC;
+	}
+
+	nan->bigtk.bigtk_len = wpa_cipher_key_len(cipher);
+	nan->bigtk_id = 6;
+	if (os_get_random(nan->bigtk.bigtk, nan->bigtk.bigtk_len) < 0)
+		return -1;
+	os_memset(tsc, 0, sizeof(tsc));
+	if (nan->cfg->set_group_key(nan->cfg->cb_ctx, alg, broadcast_ether_addr,
+				    nan->bigtk_id, tsc, nan->bigtk.bigtk,
+				    nan->bigtk.bigtk_len,
+				    KEY_FLAG_GROUP_TX_DEFAULT) < 0) {
+		wpa_printf(MSG_INFO, "NAN: Failed to install own BIGTK");
+		return -1;
+	}
+
+	wpa_hexdump_key(MSG_DEBUG, "NAN: New own BIGTK", nan->bigtk.bigtk,
+			nan->bigtk.bigtk_len);
+	return 0;
+}
+
+
+int nan_start(struct nan_data *nan, const struct nan_cluster_config *config)
 {
 	int ret;
 
-	wpa_printf(MSG_DEBUG, "NAN: Starting/Joining NAN cluster");
+	wpa_printf(MSG_DEBUG, "NAN: Starting/joining NAN cluster");
 
 	if (nan->nan_started) {
 		wpa_printf(MSG_DEBUG, "NAN: Already started");
@@ -199,23 +381,29 @@ int nan_start(struct nan_data *nan, struct nan_cluster_config *config)
 
 	ret = nan->cfg->start(nan->cfg->cb_ctx, config);
 	if (ret) {
-		wpa_printf(MSG_DEBUG, "NAN: Failed to start. ret=%d", ret);
+		wpa_printf(MSG_DEBUG, "NAN: Failed to start - ret=%d", ret);
 		return ret;
 	}
 	nan->nan_started = 1;
+
+	if (nan_gen_igtk(nan) < 0 || nan_gen_bigtk(nan) < 0) {
+		nan_stop(nan);
+		return -1;
+	}
 
 	return 0;
 }
 
 
-int nan_update_config(struct nan_data *nan, struct nan_cluster_config *config)
+int nan_update_config(struct nan_data *nan,
+		      const struct nan_cluster_config *config)
 {
 	int ret;
 
 	wpa_printf(MSG_DEBUG, "NAN: Update configuration");
 
 	if (!nan->nan_started) {
-		wpa_printf(MSG_DEBUG, "NAN: not started yet");
+		wpa_printf(MSG_DEBUG, "NAN: Not started yet");
 		return -1;
 	}
 
@@ -228,17 +416,39 @@ int nan_update_config(struct nan_data *nan, struct nan_cluster_config *config)
 }
 
 
+void nan_set_cdw_overwrite(struct nan_data *nan, int map_id_2g, int map_id_5g)
+{
+	u16 cdw_info;
+
+	if (!nan)
+		return;
+
+	cdw_info = nan->cfg->dev_capa.cdw_info;
+
+	if (map_id_2g >= 0) {
+		cdw_info &= ~NAN_CDW_INFO_2G_OVERRIDE_MASK;
+		cdw_info |= ((map_id_2g << NAN_CDW_INFO_2G_OVERRIDE_POS) &
+			     NAN_CDW_INFO_2G_OVERRIDE_MASK);
+	}
+
+	if (map_id_5g >= 0) {
+		cdw_info &= ~NAN_CDW_INFO_5G_OVERRIDE_MASK;
+		cdw_info |= ((map_id_5g << NAN_CDW_INFO_5G_OVERRIDE_POS) &
+			     NAN_CDW_INFO_5G_OVERRIDE_MASK);
+	}
+
+	wpa_printf(MSG_DEBUG, "NAN: Updated cdw_info=0x%04x", cdw_info);
+	nan->cfg->dev_capa.cdw_info = cdw_info;
+}
+
+
 void nan_flush(struct nan_data *nan)
 {
 	wpa_printf(MSG_DEBUG, "NAN: Reset internal state");
 
-	if (!nan->nan_started) {
-		wpa_printf(MSG_DEBUG, "Already stopped");
-		return;
-	}
-
-	nan->nan_started = 0;
 	nan_peer_clear_all(nan);
+	wpabuf_free(nan->sched.elems);
+	os_memset(&nan->sched, 0, sizeof(nan->sched));
 }
 
 
@@ -251,7 +461,31 @@ void nan_stop(struct nan_data *nan)
 		return;
 	}
 
+	eloop_cancel_timeout(nan_idle_period_timeout, nan, NULL);
+
+	if (nan->igtk.igtk_len) {
+		if (nan->cfg->set_group_key(nan->cfg->cb_ctx, WPA_ALG_NONE,
+					    NULL, nan->igtk_id, NULL, NULL,
+					    0, KEY_FLAG_GROUP))
+			wpa_printf(MSG_DEBUG, "NAN: Failed to clear own IGTK");
+
+		nan->igtk.igtk_len = 0;
+		nan->igtk_id = 0;
+	}
+
+	if (nan->bigtk.bigtk_len) {
+		if (nan->cfg->set_group_key(nan->cfg->cb_ctx, WPA_ALG_NONE,
+					    NULL, nan->bigtk_id, NULL, NULL,
+					    0, KEY_FLAG_GROUP))
+			wpa_printf(MSG_DEBUG, "NAN: Failed to clear own BIGTK");
+
+		nan->bigtk.bigtk_len = 0;
+		nan->bigtk_id = 0;
+	}
+
+	/* Even though NAN is stopping, flush internal state */
 	nan_flush(nan);
+	nan->nan_started = 0;
 	nan->cfg->stop(nan->cfg->cb_ctx);
 }
 
@@ -261,7 +495,7 @@ struct nan_peer * nan_get_peer(struct nan_data *nan, const u8 *addr)
 	struct nan_peer *peer;
 
 	dl_list_for_each(peer, &nan->peer_list, struct nan_peer, list) {
-		if (os_memcmp(peer->nmi_addr, addr, ETH_ALEN) == 0)
+		if (ether_addr_equal(peer->nmi_addr, addr))
 			return peer;
 	}
 
@@ -283,17 +517,16 @@ static int nan_parse_tbm(struct nan_data *nan, struct nan_time_bitmap *tbm,
 {
 	u32 period;
 	u16 ctrl;
-	struct nan_tbm *bm;
+	const struct nan_tbm *bm;
 	u8 duration_bit;
 
 	if (buf_len < sizeof(*bm)) {
-		wpa_printf(MSG_DEBUG,
-			   "NAN: Too short time bitmap length (%u)",
+		wpa_printf(MSG_DEBUG, "NAN: Too short time bitmap length (%u)",
 			   buf_len);
 		return -1;
 	}
 
-	bm = (void *)buf;
+	bm = (const struct nan_tbm *) buf;
 	if (!bm->len || bm->len + sizeof(*bm) > buf_len) {
 		wpa_printf(MSG_DEBUG, "NAN: Invalid tbm length (%hu)",
 			   bm->len);
@@ -352,7 +585,7 @@ static int nan_parse_tbm(struct nan_data *nan, struct nan_time_bitmap *tbm,
 
 
 /*
- * nan_parse_band_chan_list - Parse NAN Band/Channel List attribute
+ * nan_parse_band_chan_list - Parse NAN Band/Channel List entry
  *
  * @nan: NAN module context from nan_init()
  * @entry: On return would hold the parsed band/channel list
@@ -365,7 +598,8 @@ static int nan_parse_band_chan_list(struct nan_data *nan,
 				    const struct nan_band_chan_list *list,
 				    u16 len)
 {
-	u8 band_chan_size, non_cont, i;
+	u8 band_chan_size, i;
+	bool non_cont;
 	const u8 *pos;
 
 	if (len < sizeof(*list)) {
@@ -404,9 +638,9 @@ static int nan_parse_band_chan_list(struct nan_data *nan,
 		return 0;
 	}
 
-	non_cont = !!(list->ctrl & NAN_BAND_CHAN_CTRL_NON_CONT_BW);
-	band_chan_size = non_cont ? NAN_CHAN_ENRTY_80P80_LEN :
-		NAN_CHAN_ENRTY_MIN_LEN;
+	non_cont = list->ctrl & NAN_BAND_CHAN_CTRL_NON_CONT_BW;
+	band_chan_size = non_cont ? NAN_CHAN_ENTRY_80P80_LEN :
+		NAN_CHAN_ENTRY_MIN_LEN;
 
 	if (len < entry->n_band_chan * band_chan_size) {
 		wpa_printf(MSG_DEBUG, "NAN: Truncated channel list");
@@ -422,7 +656,8 @@ static int nan_parse_band_chan_list(struct nan_data *nan,
 
 	for (i = 0; i < entry->n_band_chan; i++) {
 		struct nan_band_chan *curr = &entry->band_chan[i];
-		struct nan_chan_entry *chan = (void *)pos;
+		const struct nan_chan_entry *chan =
+			(const struct nan_chan_entry *) pos;
 
 		curr->u.chan.op_class = chan->op_class;
 		curr->u.chan.chan_bitmap = chan->chan_bitmap;
@@ -445,7 +680,7 @@ static int nan_parse_band_chan_list(struct nan_data *nan,
  * Returns a newly allocated potential entry on success, otherwise NULL.
  *
  * The function expects an availability entry which is both
- * committed/conditional and potential and has more then one channel entry. It
+ * committed/conditional and potential and has more than one channel entry. It
  * splits the original entry such that:
  *
  * - The original entry is only committed/conditional with one channel entry
@@ -501,8 +736,8 @@ nan_split_avail_entry(struct nan_data *nan,
 	tmp = entry->band_chan;
 
 	/* Clear potential from the original entry */
-	entry->type &= ~(NAN_AVAIL_ENTRY_CTRL_TYPE_POTENTIAL);
-	entry->band_chan = os_malloc(sizeof(*entry->band_chan));
+	entry->type &= ~NAN_AVAIL_ENTRY_CTRL_TYPE_POTENTIAL;
+	entry->band_chan = os_memdup(tmp, sizeof(*entry->band_chan));
 	if (!entry->band_chan) {
 		wpa_printf(MSG_DEBUG,
 			   "NAN: Failed to allocate channel list: committed");
@@ -511,7 +746,6 @@ nan_split_avail_entry(struct nan_data *nan,
 		return NULL;
 	}
 
-	os_memcpy(entry->band_chan, tmp, sizeof(*entry->band_chan));
 	entry->n_band_chan = 1;
 
 	os_free(tmp);
@@ -558,12 +792,6 @@ static int nan_parse_avail_entry(struct nan_data *nan,
 
 	preference = BITS(ctrl, NAN_AVAIL_ENTRY_CTRL_USAGE_PREF_MASK,
 			  NAN_AVAIL_ENTRY_CTRL_USAGE_PREF_POS);
-	if (!preference && type == NAN_AVAIL_ENTRY_CTRL_TYPE_POTENTIAL) {
-		wpa_printf(MSG_DEBUG,
-			   "NAN: Skip potential entry with 0 usage preference");
-		return 0;
-	}
-
 	utilization = BITS(ctrl, NAN_AVAIL_ENTRY_CTRL_UTIL_MASK,
 			   NAN_AVAIL_ENTRY_CTRL_UTIL_POS);
 
@@ -574,8 +802,8 @@ static int nan_parse_avail_entry(struct nan_data *nan,
 	}
 
 	wpa_printf(MSG_DEBUG,
-		   "NAN: Avail entry: map_id=%u, entry_len=%u, type=0x%x, pref=0x%x",
-		   map_id, entry_len, type, preference);
+		   "NAN: Avail entry: map_id=%u, ctrl=0x%04x, entry_len=%u, type=0x%x, pref=0x%x",
+		   map_id, ctrl, entry_len, type, preference);
 
 	entry = os_zalloc(sizeof(*entry));
 	if (!entry) {
@@ -592,6 +820,11 @@ static int nan_parse_avail_entry(struct nan_data *nan,
 
 	entry->rx_nss = BITS(ctrl, NAN_AVAIL_ENTRY_CTRL_RX_NSS_MASK,
 			     NAN_AVAIL_ENTRY_CTRL_RX_NSS_POS);
+	if (!entry->rx_nss) {
+		wpa_printf(MSG_DEBUG,
+			   "NAN: Avail entry with rx_nss=0. Override to 1");
+		entry->rx_nss = 1;
+	}
 
 	len = entry_len - MIN_AVAIL_ENTRY_LEN;
 	pos = avail_entry->optional;
@@ -616,26 +849,32 @@ static int nan_parse_avail_entry(struct nan_data *nan,
 		os_memset(entry->tbm.bitmap, 0, sizeof(entry->tbm.bitmap));
 	}
 
-	if (nan_parse_band_chan_list(nan, entry, (void *)pos, len))
+	if (nan_parse_band_chan_list(nan, entry,
+				     (const struct nan_band_chan_list *) pos,
+				     len))
 		goto out;
 
 	/*
 	 * An entry with committed/conditional can either have a single channel
-	 * entry, or multiple channel entries. The later case is allowed only if
-	 * the entry is also potential, in which case the fist channel entry
-	 * belongs to the committed entry and the other channels are potential
+	 * entry, or multiple channel entries. The latter case is allowed only
+	 * if the entry is also potential, in which case the first channel entry
+	 * belongs to the committed entry and the other channels are potential.
 	 */
-	if ((entry->type & NAN_AVAIL_ENTRY_CTRL_TYPE_COMMITTED) ||
-	    (entry->type & NAN_AVAIL_ENTRY_CTRL_TYPE_COND)) {
+	if (entry->type & (NAN_AVAIL_ENTRY_CTRL_TYPE_COMMITTED |
+			   NAN_AVAIL_ENTRY_CTRL_TYPE_COND)) {
 		if (entry->band_chan_type != NAN_TYPE_CHANNEL) {
 			wpa_printf(MSG_DEBUG,
 				   "NAN: Committed/cond avail entry with band");
 			goto out;
-		} else if (entry->n_band_chan < 1) {
+		}
+
+		if (entry->n_band_chan < 1) {
 			wpa_printf(MSG_DEBUG,
 				   "NAN: Committed/cond avail entry: no channels");
 			goto out;
-		} else if (entry->n_band_chan > 1) {
+		}
+
+		if (entry->n_band_chan > 1) {
 			struct nan_avail_entry *pot_avail;
 
 			if (!(entry->type &
@@ -650,18 +889,21 @@ static int nan_parse_avail_entry(struct nan_data *nan,
 			if (!pot_avail)
 				goto out;
 
-			dl_list_add(&peer_info->avail_entries,
-				    &pot_avail->list);
+			dl_list_add_tail(&peer_info->avail_entries,
+					 &entry->list);
+			dl_list_add_tail(&peer_info->avail_entries,
+					 &pot_avail->list);
+			return 0;
 		} else {
 			/*
 			 * Committed/conditional with single channel entry.
 			 * Clear the potential in case that it is set.
 			 */
-			entry->type &= ~(NAN_AVAIL_ENTRY_CTRL_TYPE_POTENTIAL);
+			entry->type &= ~NAN_AVAIL_ENTRY_CTRL_TYPE_POTENTIAL;
 		}
 	}
 
-	dl_list_add(&peer_info->avail_entries, &entry->list);
+	dl_list_add_tail(&peer_info->avail_entries, &entry->list);
 	return 0;
 
 out:
@@ -678,7 +920,7 @@ out:
  * @avail_attr: Pointer to the availability attribute
  *
  * Parse availability attribute as defined in Wi-Fi Aware Specification
- * v4.0 section 9.5.17.1
+ * v4.0, section 9.5.17.1.
  */
 static int nan_parse_avail_attr(struct nan_data *nan,
 				struct nan_peer_info *peer_info,
@@ -690,6 +932,8 @@ static int nan_parse_avail_attr(struct nan_data *nan,
 	u16 ctrl, entries_len;
 
 	wpa_printf(MSG_DEBUG, "NAN: Parse avail attr: len=%u", attr_len);
+	if (attr_len < sizeof(*avail_attr))
+		return -1;
 
 	ctrl = le_to_host16(avail_attr->ctrl);
 	map_id = ctrl & NAN_AVAIL_CTRL_MAP_ID_MASK;
@@ -704,7 +948,8 @@ static int nan_parse_avail_attr(struct nan_data *nan,
 
 	while (entries_len > 2) {
 		u16 entry_len = WPA_GET_LE16(entries);
-		const struct nan_avail_ent *avail_entry = (void *)entries;
+		const struct nan_avail_ent *avail_entry =
+			(const struct nan_avail_ent *) entries;
 
 		if (entry_len + 2 > entries_len) {
 			wpa_printf(MSG_DEBUG,
@@ -741,7 +986,7 @@ static void nan_peer_dump_info(struct nan_data *nan, struct nan_peer_info *info)
 
 	dl_list_for_each(entry, &info->avail_entries, struct nan_avail_entry,
 			 list) {
-		u8 i;
+		unsigned int i;
 
 		wpa_printf(MSG_DEBUG,
 			   "NAN: entry: map_id=%u, type=0x%x, pref=%u, util=%u",
@@ -779,14 +1024,81 @@ static void nan_peer_dump(struct nan_data *nan, struct nan_peer *peer)
 }
 
 
+static void nan_peer_disconnect_all_ndps(struct nan_data *nan,
+					 struct nan_peer *peer)
+{
+	struct nan_ndp *ndp, *tmp;
+	u8 *local_ndi = NULL, *peer_ndi = NULL;
+	struct nan_ndp_id ndp_id;
+
+	if (peer->ndp_setup.ndp)
+		nan_ndp_disconnected(nan, peer, NAN_REASON_UNSPECIFIED_REASON,
+				     false);
+
+	dl_list_for_each_safe(ndp, tmp, &peer->ndps, struct nan_ndp, list) {
+		if (ndp->initiator) {
+			local_ndi = ndp->init_ndi;
+			peer_ndi = ndp->resp_ndi;
+		} else {
+			local_ndi = ndp->resp_ndi;
+			peer_ndi = ndp->init_ndi;
+		}
+
+		os_memcpy(&ndp_id.peer_nmi, peer->nmi_addr, ETH_ALEN);
+		os_memcpy(ndp_id.init_ndi, ndp->init_ndi, ETH_ALEN);
+		ndp_id.id = ndp->ndp_id;
+
+		peer->ndp_setup.ndp = ndp;
+		peer->ndp_setup.state = NAN_NDP_STATE_DONE;
+		peer->ndp_setup.status = NAN_NDP_STATUS_REJECTED;
+		peer->ndp_setup.reason = NAN_REASON_UNSPECIFIED_REASON;
+		nan_action_send(nan, peer, NAN_SUBTYPE_DATA_PATH_TERMINATION);
+		peer->ndp_setup.ndp = NULL;
+
+		dl_list_del(&ndp->list);
+		nan_ndp_terminated(nan, peer, &ndp_id, local_ndi, peer_ndi,
+				   NAN_REASON_UNSPECIFIED_REASON,
+				   ndp->gtk_id);
+		os_free(ndp);
+	}
+}
+
+
+static void nan_peer_update_schedule(struct nan_data *nan,
+				     struct nan_peer *peer,
+				     struct nan_schedule *sched)
+{
+	struct bitfield *common_bf;
+	int ret = -1;
+
+	common_bf = nan_peer_schedule_intersection(nan, peer, sched);
+	if (common_bf && nan_ndl_meets_qos(nan, peer, common_bf) &&
+	    nan_ndl_validate_peer_avail(nan, peer))
+		ret = nan_configure_peer_schedule(nan, peer, sched);
+	else
+		wpa_printf(MSG_DEBUG, "NAN: New peer schedule breaks NDL");
+
+	if (ret)
+		nan_peer_disconnect_all_ndps(nan, peer);
+	else if (nan->cfg->schedule_changed)
+		nan->cfg->schedule_changed(nan->cfg->cb_ctx, peer->nmi_addr);
+
+	bitfield_free(common_bf);
+}
+
+
 /*
  * Update the old peer info with information from the new peer info.
  * Information that is available in the old peer info but is not available
  * in the new peer info will not be changed.
+ * Peer schedule may be updated if the peer availabilty or ULW changed.
  */
-static void nan_merge_peer_info(struct nan_peer_info *old,
+static void nan_merge_peer_info(struct nan_data *nan, struct nan_peer *peer,
+				struct nan_peer_info *old,
 				struct nan_peer_info *new)
 {
+	bool schedule_changed = false;
+
 	if (!dl_list_empty(&new->avail_entries)) {
 		struct nan_avail_entry *avail, *tmp;
 
@@ -799,32 +1111,53 @@ static void nan_merge_peer_info(struct nan_peer_info *old,
 			dl_list_add(&old->avail_entries, &avail->list);
 		}
 		old->seq_id = new->seq_id;
+		schedule_changed = true;
+	}
+
+	if (!dl_list_empty(&new->ulw)) {
+		struct nan_ulw_entry *entry, *tmp;
+
+		nan_peer_flush_ulw(old);
+		dl_list_init(&old->ulw);
+
+		dl_list_for_each_safe(entry, tmp, &new->ulw,
+				      struct nan_ulw_entry, list) {
+			dl_list_del(&entry->list);
+			dl_list_add(&old->ulw, &entry->list);
+		}
+
+		schedule_changed = true;
 	}
 
 	old->last_seen = new->last_seen;
+
+	if (schedule_changed && peer->ndl &&
+	    peer->ndl->state == NAN_NDL_STATE_DONE)
+		nan_peer_update_schedule(nan, peer, &nan->sched);
 }
 
 
-static int nan_avail_info(struct nan_data *nan, struct nan_peer *peer,
-			  struct nan_attrs *attrs, struct nan_peer_info *info)
+int nan_avail_info(struct nan_data *nan, struct nan_peer *peer,
+			  struct nan_attrs *attrs, struct nan_peer_info *info,
+			  int ignore_duplicate)
 {
-	struct nan_avail *avail_attr;
-	struct nan_attrs_entry *attr;
+	const struct nan_avail *avail_attr;
+	const struct nan_attrs_entry *attr;
 
 	attr = dl_list_first(&attrs->avail, struct nan_attrs_entry, list);
 	if (!attr)
 		return 0;
 
-	avail_attr = (void *)attr->ptr;
+	avail_attr = (const struct nan_avail *) attr->ptr;
 
 	/*
-	 * The sequence id may wrap around, so if the received
-	 * sequence id is much smaller than the sequence id of
-	 * the last update, assume it has wrapped around and
-	 * accept the new schedule. Otherwise ignore it as an old
-	 * schedule.
+	 * The sequence ID may wrap around, so if the received sequence iD is
+	 * much smaller than the sequence ID of the last update, assume it has
+	 * wrapped around and accept the new schedule. Otherwise, ignore it as
+	 * an old schedule.
 	 */
-	if (!dl_list_empty(&peer->info.avail_entries) &&
+	if (ignore_duplicate &&
+	    !dl_list_empty(&peer->info.avail_entries) &&
 	    peer->info.seq_id >= avail_attr->seq_id &&
 	    peer->info.seq_id - avail_attr->seq_id < 128) {
 		wpa_printf(MSG_DEBUG,
@@ -836,7 +1169,7 @@ static int nan_avail_info(struct nan_data *nan, struct nan_peer *peer,
 	info->seq_id = avail_attr->seq_id;
 
 	dl_list_for_each(attr, &attrs->avail, struct nan_attrs_entry, list) {
-		avail_attr = (void *)attr->ptr;
+		avail_attr = (const struct nan_avail *) attr->ptr;
 
 		if (avail_attr->seq_id != info->seq_id) {
 			wpa_printf(MSG_DEBUG,
@@ -855,51 +1188,96 @@ out:
 }
 
 
+static struct nan_dev_capa_entry * nan_get_dev_capa_entry(struct nan_peer *peer,
+							  u8 map_id)
+{
+	struct nan_dev_capa_entry *entry;
+
+	dl_list_for_each(entry, &peer->info.dev_capa,
+			 struct nan_dev_capa_entry, list) {
+		if (entry->map_id == map_id)
+			return entry;
+	}
+
+	return NULL;
+}
+
+
+static void nan_parse_peer_device_capa_attr(struct nan_data *nan,
+					    struct nan_peer *peer,
+					    const struct nan_attrs_entry *attr)
+{
+	const struct nan_device_capa *capa;
+	struct nan_dev_capa_entry *entry;
+
+	capa = (const struct nan_device_capa *) attr->ptr;
+
+	/* See if we already have an entry for this map ID */
+	entry = nan_get_dev_capa_entry(peer, capa->map_id);
+	if (!entry) {
+		entry = os_zalloc(sizeof(*entry));
+		if (!entry) {
+			wpa_printf(MSG_INFO,
+				   "NAN: Failed to allocate device capability entry");
+			return;
+		}
+
+		dl_list_init(&entry->list);
+		dl_list_add(&peer->info.dev_capa, &entry->list);
+	}
+
+	entry->map_id = capa->map_id;
+	entry->capa.cdw_info = le_to_host16(capa->cdw_info);
+	entry->capa.supported_bands = capa->supported_bands;
+	entry->capa.op_mode = capa->op_mode;
+	entry->capa.n_antennas = capa->ant;
+	entry->capa.channel_switch_time =
+		le_to_host16(capa->channel_switch_time);
+	entry->capa.capa = capa->capa;
+}
+
+
 static void nan_parse_peer_device_capa(struct nan_data *nan,
 				       struct nan_peer *peer,
 				       const struct nan_attrs *attrs)
 {
-	struct nan_attrs_entry *attr;
+	const struct nan_attrs_entry *attr;
 
-	dl_list_for_each(attr, &attrs->dev_capa, struct nan_attrs_entry, list) {
-		struct nan_device_capa *capa;
-		struct nan_dev_capa_entry *entry;
-		bool found = false;
+	dl_list_for_each(attr, &attrs->dev_capa, struct nan_attrs_entry, list)
+		nan_parse_peer_device_capa_attr(nan, peer, attr);
+}
 
-		capa = (void *)attr->ptr;
 
-		/* see if we already have an entry for this map id */
-		dl_list_for_each(entry, &peer->info.dev_capa,
-				 struct nan_dev_capa_entry, list) {
+static void nan_parse_peer_elem_container_attr(
+	struct nan_data *nan, struct nan_peer *peer,
+	const struct nan_attrs_entry *attr)
+{
+	struct nan_elem_container_entry *entry, *next;
+	u8 map_id = *attr->ptr;
 
-			if (entry->map_id == capa->map_id) {
-				found = true;
-				break;
-			}
+	/* Guarantee that there is only a single entry for each map ID */
+	dl_list_for_each_safe(entry, next, &peer->info.element_container,
+			      struct nan_elem_container_entry, list) {
+		if (entry->map_id == map_id) {
+			dl_list_del(&entry->list);
+			os_free(entry);
+			break;
 		}
-
-		if (!found) {
-			entry = os_zalloc(sizeof(*entry));
-			if (!entry) {
-				wpa_printf(MSG_DEBUG,
-					   "NAN: Failed to allocate device capability entry");
-				return;
-			}
-
-			dl_list_init(&entry->list);
-			dl_list_add(&peer->info.dev_capa, &entry->list);
-		}
-
-		entry->map_id = capa->map_id;
-		entry->capa.cdw_info = le_to_host16(capa->cdw_info);
-		entry->capa.supported_bands = capa->supported_bands;
-		entry->capa.op_mode = capa->op_mode;
-		entry->capa.n_antennas = capa->ant;
-		entry->capa.channel_switch_time =
-			le_to_host16(capa->channel_switch_time);
-		entry->capa.capa = capa->capa;
-
 	}
+
+	entry = os_zalloc(sizeof(*entry) + attr->len - 1);
+	if (!entry) {
+		wpa_printf(MSG_DEBUG,
+			   "NAN: Failed to allocate element container entry");
+		return;
+	}
+
+	dl_list_init(&entry->list);
+	dl_list_add(&peer->info.element_container, &entry->list);
+
+	entry->map_id = map_id;
+	entry->len = attr->len - 1;
+	os_memcpy(entry->data, attr->ptr + 1, entry->len);
 }
 
 
@@ -907,39 +1285,66 @@ static void nan_parse_peer_elem_container(struct nan_data *nan,
 					  struct nan_peer *peer,
 					  const struct nan_attrs *attrs)
 {
+	const struct nan_attrs_entry *attr;
+
+	dl_list_for_each(attr, &attrs->element_container,
+			 struct nan_attrs_entry, list)
+		nan_parse_peer_elem_container_attr(nan, peer, attr);
+}
+
+
+static int nan_parse_peer_ulw(const struct nan_attrs *attrs,
+			      const struct nan_peer_info *cur_info,
+			      struct nan_peer_info *info)
+{
+	struct nan_ulw_entry *cur;
 	struct nan_attrs_entry *attr;
+	u8 max_seq_id = 0;
+	bool max_seq_id_valid = false;
 
-	dl_list_for_each(attr, &attrs->element_container, struct nan_attrs_entry,
-			 list) {
-		struct nan_elem_container_entry *entry, *next;
-		u8 map_id = *attr->ptr;
+	if (dl_list_empty(&attrs->ulw))
+		return 0;
 
-		/* Guarantee that there is only a single entry for each map ID */
-		dl_list_for_each_safe(entry, next, &peer->info.element_container,
-				 struct nan_elem_container_entry, list) {
+	dl_list_for_each(cur, &cur_info->ulw, struct nan_ulw_entry, list) {
+		const struct nan_unaligned_sched *ulw;
 
-			if (entry->map_id == map_id) {
-				dl_list_del(&entry->list);
-				os_free(entry);
-				break;
-			}
+		ulw = (const struct nan_unaligned_sched *) cur->data;
+		if (!max_seq_id_valid || ulw->seq_id > max_seq_id) {
+			max_seq_id = ulw->seq_id;
+			max_seq_id_valid = true;
+		}
+	}
+
+	dl_list_for_each(attr, &attrs->ulw, struct nan_attrs_entry, list) {
+		struct nan_ulw_entry *entry;
+		const struct nan_unaligned_sched *ulw =
+			(const struct nan_unaligned_sched *) attr->ptr;
+
+		if (max_seq_id_valid && ulw->seq_id <= max_seq_id) {
+			wpa_printf(MSG_DEBUG,
+				   "NAN: Skip old ULW entry with seq_id=%u",
+				   ulw->seq_id);
+			continue;
 		}
 
-		entry = os_zalloc(sizeof(*entry) + attr->len - 1);
+		entry = os_zalloc(sizeof(*entry) + attr->len);
 		if (!entry) {
-			wpa_printf(MSG_DEBUG,
-				   "NAN: Failed to allocate element container entry");
-			return;
+			wpa_printf(MSG_INFO,
+				   "NAN: Failed to allocate ULW entry");
+			nan_peer_flush_ulw(info);
+			return -1;
 		}
 
 		dl_list_init(&entry->list);
-		dl_list_add(&peer->info.element_container, &entry->list);
+		dl_list_add(&info->ulw, &entry->list);
 
-		entry->map_id = map_id;
-		entry->len = attr->len - 1;
-		os_memcpy(entry->data, attr->ptr + 1, entry->len);
+		entry->len = attr->len;
+		os_memcpy(entry->data, attr->ptr, entry->len);
 	}
+
+	return 0;
 }
+
 
 void nan_parse_peer_dev_capa_ext(struct nan_data *nan, struct nan_peer *peer,
 				 struct nan_attrs *attrs)
@@ -954,19 +1359,17 @@ void nan_parse_peer_dev_capa_ext(struct nan_data *nan, struct nan_peer *peer,
 }
 
 
-static void nan_parse_bpba(struct nan_data *nan,
-			   struct nan_peer *peer,
+static void nan_parse_npba(struct nan_data *nan, struct nan_peer *peer,
 			   struct nan_attrs *attrs)
 {
-	const u8 *npba = attrs->bpba;
+	const u8 *npba = attrs->npba;
 	u8 type;
 
-	if (!attrs->bpba || !attrs->bpba_len)
+	if (!attrs->npba || attrs->npba_len < 5)
 		return;
 
 	/* Skip the dialog token and get the type */
-	type = *(npba + 1) & NAN_PBA_TYPE_MSK;
-
+	type = npba[1] & NAN_PBA_TYPE_MASK;
 	if (type != NAN_PBA_TYPE_ADVERTISE)
 		return;
 
@@ -1013,6 +1416,7 @@ int nan_parse_device_attrs(struct nan_data *nan, struct nan_peer *peer,
 
 	os_memset(&info, 0, sizeof(info));
 	dl_list_init(&info.avail_entries);
+	dl_list_init(&info.ulw);
 	os_get_reltime(&info.last_seen);
 
 	if (nan_parse_attrs(nan, attrs_data, attrs_len, &attrs)) {
@@ -1022,27 +1426,34 @@ int nan_parse_device_attrs(struct nan_data *nan, struct nan_peer *peer,
 		return -1;
 	}
 
-	if (nan_avail_info(nan, peer, &attrs, &info)) {
+	if (nan_avail_info(nan, peer, &attrs, &info, 1)) {
 		ret = -1;
 		goto out;
 	}
 
-	nan_merge_peer_info(&peer->info, &info);
+	if (nan_parse_peer_ulw(&attrs, &peer->info, &info)) {
+		ret = -1;
+		goto out;
+	}
+
+	nan_merge_peer_info(nan, peer, &peer->info, &info);
 	nan_parse_peer_device_capa(nan, peer, &attrs);
 	nan_parse_peer_elem_container(nan, peer, &attrs);
 	nan_parse_peer_dev_capa_ext(nan, peer, &attrs);
-	nan_parse_bpba(nan, peer, &attrs);
+	nan_parse_npba(nan, peer, &attrs);
 	nan_parse_nira(nan, peer, &attrs);
 
 	nan_peer_dump(nan, peer);
 	ret = 0;
 out:
+	nan_peer_flush_avail(&info);
+	nan_peer_flush_ulw(&info);
 	nan_attrs_clear(nan, &attrs);
 	return ret;
 }
 
 
-static struct nan_peer *nan_alloc_peer(struct nan_data *nan)
+static struct nan_peer * nan_alloc_peer(struct nan_data *nan)
 {
 	struct nan_peer *peer, *oldest = NULL;
 	size_t count = 0;
@@ -1078,6 +1489,7 @@ static struct nan_peer *nan_alloc_peer(struct nan_data *nan)
 		return NULL;
 
 	dl_list_init(&peer->info.avail_entries);
+	dl_list_init(&peer->info.ulw);
 	dl_list_init(&peer->info.dev_capa);
 	dl_list_init(&peer->info.element_container);
 	dl_list_init(&peer->info.sec);
@@ -1094,8 +1506,7 @@ int nan_add_peer(struct nan_data *nan, const u8 *addr,
 	struct nan_peer *peer;
 
 	/* Allow adding peer devices even if NAN was not started, to support
-	 * discovery during USD etc.
-	 */
+	 * discovery during USD, etc. */
 	if (!nan)
 		return -1;
 
@@ -1115,8 +1526,8 @@ int nan_add_peer(struct nan_data *nan, const u8 *addr,
 	}
 
 	nan_parse_device_attrs(nan, peer, device_attrs, device_attrs_len);
-	os_get_reltime(&peer->last_seen);
 
+	os_get_reltime(&peer->last_seen);
 	return 0;
 }
 
@@ -1134,7 +1545,7 @@ static void nan_action_build_header(struct nan_data *nan, struct nan_peer *peer,
 	wpabuf_put_u8(buf, category);
 	wpabuf_put_u8(buf, WLAN_PA_VENDOR_SPECIFIC);
 	wpabuf_put_be24(buf, OUI_WFA);
-	wpabuf_put_u8(buf, NAN_TYPE_NAF);
+	wpabuf_put_u8(buf, NAN_NAF_OUI_TYPE);
 	wpabuf_put_u8(buf, subtype);
 }
 
@@ -1144,12 +1555,18 @@ static int nan_action_build(struct nan_data *nan, struct nan_peer *peer,
 {
 	int ret;
 
-	wpa_printf(MSG_DEBUG, "NAN: Build NAF");
+	wpa_printf(MSG_DEBUG, "NAN: Build NAF subtype %u", subtype);
 
 	nan_action_build_header(nan, peer, buf, subtype);
 
 	nan_add_dev_capa_attr(nan, buf);
 	nan_add_dev_capa_ext_attr(nan, buf);
+
+	if (subtype == NAN_SUBTYPE_RANGING_REQUEST ||
+	    subtype == NAN_SUBTYPE_RANGING_RESPONSE ||
+	    subtype == NAN_SUBTYPE_RANGING_TERMINATION) {
+		return nan_ranging_action_build(nan, peer, subtype, buf);
+	}
 
 	ret = nan_ndp_add_ndp_attr(nan, peer, buf);
 	if (ret)
@@ -1177,13 +1594,13 @@ static int nan_action_build(struct nan_data *nan, struct nan_peer *peer,
 
 	nan_ndl_add_elem_container_attr(nan, peer, buf);
 
-	wpa_printf(MSG_DEBUG, "NAN: build NAF: done");
+	wpa_printf(MSG_DEBUG, "NAN: Build NAF: Done");
 
 	return 0;
 }
 
 
-static int nan_action_send(struct nan_data *nan, struct nan_peer *peer,
+int nan_action_send(struct nan_data *nan, struct nan_peer *peer,
 			   enum nan_subtype subtype)
 {
 	struct wpabuf *buf;
@@ -1201,6 +1618,9 @@ static int nan_action_send(struct nan_data *nan, struct nan_peer *peer,
 
 	ret = nan_sec_pre_tx(nan, peer, buf);
 	if (ret)
+		goto out;
+
+	if (!nan->cfg->send_naf)
 		goto out;
 
 	/*
@@ -1244,27 +1664,41 @@ static bool nan_ndp_supported(struct nan_data *nan)
 }
 
 
-static void nan_peer_get_committed_avail(struct nan_data *nan,
-					 struct nan_peer *peer,
-					 struct nan_peer_schedule *sched);
+static void
+nan_peer_get_committed_avail(const struct nan_data *nan,
+			     const struct nan_peer *peer,
+			     const struct nan_schedule *local_sched,
+			     struct nan_peer_schedule *sched);
 
 
 int nan_configure_peer_schedule(struct nan_data *nan, struct nan_peer *peer,
-				struct nan_schedule *local_sched)
+				const struct nan_schedule *local_sched)
 {
 	int ret;
 	struct nan_dev_capa_entry *cur;
 	struct nan_device_capabilities *capa = NULL;
 	struct nan_peer_schedule sched;
+	struct bitfield *common_bf;
+	struct wpabuf *ulw_elems;
 
-	wpa_printf(MSG_DEBUG, "NAN: Configure peer schedule");
+	wpa_printf(MSG_DEBUG, "NAN: Configure peer schedule for " MACSTR,
+		   MAC2STR(peer->nmi_addr));
+
+	if (nan->sched_update_pending) {
+		wpa_printf(MSG_DEBUG,
+			   "NAN: Skip peer schedule config - local schedule update pending");
+		return 0;
+	}
 
 	os_memset(&sched, 0, sizeof(sched));
-	if (nan_peer_schedule_intersects(nan, peer, local_sched))
-		nan_peer_get_committed_avail(nan, peer, &sched);
+	common_bf = nan_peer_schedule_intersection(nan, peer, local_sched);
+	if (common_bf)
+		nan_peer_get_committed_avail(nan, peer, local_sched, &sched);
 	else
 		wpa_printf(MSG_DEBUG,
 			   "NAN: Cannot configure peer schedule since there is no intersection");
+
+	bitfield_free(common_bf);
 
 	dl_list_for_each(cur, &peer->info.dev_capa,
 			 struct nan_dev_capa_entry, list) {
@@ -1282,14 +1716,16 @@ int nan_configure_peer_schedule(struct nan_data *nan, struct nan_peer *peer,
 		return -1;
 	}
 
+	ulw_elems = nan_peer_build_ulw_attrs(&peer->info);
+
 	ret = nan->cfg->set_peer_schedule(nan->cfg->cb_ctx, peer->nmi_addr,
 					  !peer->configured, capa->cdw_info,
 					  peer->info.seq_id,
 					  capa->channel_switch_time, &sched,
-					  NULL);
+					  ulw_elems);
+	wpabuf_free(ulw_elems);
 	if (ret) {
-		wpa_printf(MSG_DEBUG,
-			   "NAN: Failed to set peer schedule");
+		wpa_printf(MSG_DEBUG, "NAN: Failed to set peer schedule");
 		return ret;
 	}
 
@@ -1298,39 +1734,115 @@ int nan_configure_peer_schedule(struct nan_data *nan, struct nan_peer *peer,
 }
 
 
+int nan_clear_peer_schedule(struct nan_data *nan, struct nan_peer *peer)
+{
+	int ret;
+
+	wpa_printf(MSG_DEBUG, "NAN: Clear peer schedule, peer->configured=%d",
+		   peer->configured);
+
+	if (!peer->configured)
+		return 0;
+
+	ret = nan->cfg->set_peer_schedule(nan->cfg->cb_ctx, peer->nmi_addr,
+					  false, 0, peer->info.seq_id, 0, NULL,
+					  NULL);
+	if (ret)
+		wpa_printf(MSG_DEBUG, "NAN: Failed to clear peer schedule");
+
+	peer->configured = false;
+	return 0;
+}
+
+
+static void nan_get_sdea_ssi(const struct nan_attrs *attrs,
+			     const u8 **ssi, size_t *ssi_len)
+{
+	struct nan_attrs_entry *entry;
+
+	if (!attrs || !ssi || !ssi_len || (*ssi && *ssi_len > 0))
+		return;
+
+	dl_list_for_each(entry, &attrs->serv_desc_ext, struct nan_attrs_entry, list) {
+		const u8 *sdea = entry->ptr;
+		const u8 *end = entry->ptr + entry->len;
+		u16 sdea_control;
+		u16 srv_info_len;
+
+		if (entry->len < 3)
+			continue;
+
+		sdea++; /* instance_id */
+		sdea_control = WPA_GET_LE16(sdea);
+		sdea += 2;
+
+		if (sdea_control & NAN_SDEA_CTRL_RANGE_LIMIT) {
+			if (end - sdea < 4)
+				continue;
+			sdea += 4;
+		}
+
+		if (sdea_control & NAN_SDEA_CTRL_SRV_UPD_INDIC) {
+			if (end - sdea < 1)
+				continue;
+			sdea++;
+		}
+
+		if (end - sdea >= 2) {
+			srv_info_len = WPA_GET_LE16(sdea);
+			sdea += 2;
+
+			if (srv_info_len > end - sdea)
+				continue;
+
+			if (srv_info_len >= 4 && WPA_GET_BE24(sdea) == OUI_WFA) {
+				*ssi = sdea + 4;
+				*ssi_len = srv_info_len - 4;
+				return;
+			}
+		}
+	}
+}
+
+
 /**
- * nan_process_followup - Process a received NAN Followup action frame
- *
+ * nan_process_followup - Process a received NAN Follow-up Action frame
  * @nan: NAN module context from nan_init()
  * @addr: Source address of the received frame
  * @buf: Buffer containing the received frame
  * @len: Length of the received frame in octets
  * @req_instance_id: Instance ID of the request that triggered this followup
  * @handle: Service handle of the service associated with this followup
- *
+ * @ssi: Service specific info
+ * @ssi_len: Length of ssi
  * Returns: true if the frame was processed successfully, false on failure
  */
 bool nan_process_followup(struct nan_data *nan, const u8 *addr, const u8 *buf,
-			  size_t len, u8 req_instance_id, int handle)
+			  size_t len, u8 req_instance_id, int handle,
+			  const u8 *ssi, size_t ssi_len)
 {
 	struct nan_attrs attrs;
 	bool ret = false;
 
 	if (nan_parse_attrs(nan, buf, len, &attrs)) {
 		wpa_printf(MSG_DEBUG,
-			   "NAN: Followup: Failed parsing attributes");
+			   "NAN: Follow-up: Failed parsing attributes");
 		return false;
 	}
 
-	if (attrs.bpba && attrs.bpba_len)
-		ret = nan_bootstrap_handle_rx(nan, addr, attrs.bpba,
-					      attrs.bpba_len, buf, len, handle,
-					      req_instance_id);
+	nan_get_sdea_ssi(&attrs, &ssi, &ssi_len);
+
+	if (attrs.npba && attrs.npba_len)
+		ret = nan_bootstrap_handle_rx(nan, addr, attrs.npba,
+					      attrs.npba_len, buf, len, handle,
+					      req_instance_id, ssi, ssi_len);
+#ifdef CONFIG_PASN
 	else if (attrs.shared_key_desc)
 		ret = nan_pairing_followup_rx(nan, addr,
 					      (void *)attrs.shared_key_desc,
 					      attrs.shared_key_desc_len,
 					      handle, req_instance_id);
+#endif /* CONFIG_PASN */
 
 	nan_attrs_clear(nan, &attrs);
 	return ret;
@@ -1342,22 +1854,55 @@ static void nan_peer_state_timeout(void *eloop_ctx, void *timeout_ctx)
 	struct nan_data *nan = eloop_ctx;
 	struct nan_peer *peer = timeout_ctx;
 
-	wpa_printf(MSG_DEBUG,
-		   "NAN: timeout expired: " MACSTR, MAC2STR(peer->nmi_addr));
+	wpa_printf(MSG_DEBUG, "NAN: Timeout expired: " MACSTR,
+		   MAC2STR(peer->nmi_addr));
 
 	if (!peer->ndp_setup.ndp)
 		return;
 
-	nan_ndp_disconnected(nan, peer,
-			     NAN_REASON_UNSPECIFIED_REASON, true);
+	/* If we already sent termination just disconnect */
+	if (peer->ndp_setup.state == NAN_NDP_STATE_DONE &&
+	    peer->ndp_setup.status == NAN_NDP_STATUS_REJECTED) {
+		wpa_printf(MSG_DEBUG,
+			   "NAN: Timeout (NDP setup is done), disconnecting");
+		nan_ndp_disconnected(nan, peer, NAN_REASON_UNSPECIFIED_REASON,
+				     true);
+		return;
+	}
+
+	/*
+	 * Send NDP Termination to notify the peer about the timeout.
+	 * Prepare the state for building a termination frame.
+	 */
+	wpa_printf(MSG_DEBUG,
+		   "NAN: NDP: state: %u --> %u (timeout termination)",
+		   peer->ndp_setup.state, NAN_NDP_STATE_DONE);
+
+	peer->ndp_setup.state = NAN_NDP_STATE_DONE;
+	peer->ndp_setup.status = NAN_NDP_STATUS_REJECTED;
+	peer->ndp_setup.reason = NAN_REASON_UNSPECIFIED_REASON;
+
+	if (nan_action_send(nan, peer, NAN_SUBTYPE_DATA_PATH_TERMINATION)) {
+		wpa_printf(MSG_DEBUG,
+			   "NAN: Failed to send termination on timeout");
+		nan_ndp_disconnected(nan, peer, NAN_REASON_UNSPECIFIED_REASON,
+				     true);
+		return;
+	}
+
+	/*
+	 * Termination frame sent successfully. Set a short timeout to wait
+	 * for TX status. The TX status handler (nan_tx_status) will call
+	 * nan_ndp_disconnected().
+	 */
+	nan_set_peer_timeout(nan, peer, NAN_NDP_SETUP_TIMEOUT_SHORT, 0);
 }
 
 
 static void nan_set_peer_timeout(struct nan_data *nan, struct nan_peer *peer,
 				 unsigned int sec, unsigned int usec)
 {
-	wpa_printf(MSG_DEBUG,
-		   "NAN: set timeout: " MACSTR " %u.%06u sec",
+	wpa_printf(MSG_DEBUG, "NAN: Set timeout: " MACSTR " %u.%06u sec",
 		   MAC2STR(peer->nmi_addr), sec, usec);
 
 	eloop_cancel_timeout(nan_peer_state_timeout, nan, peer);
@@ -1397,11 +1942,13 @@ static void nan_ndp_action_notif(struct nan_data *nan, struct nan_peer *peer)
 	}
 
 	wpa_printf(MSG_DEBUG,
-		   "NAN: NDP action notification peer=" MACSTR ", ndp_status=%u, ndl_status=%u",
+		   "NAN: NDP action notification peer=" MACSTR
+		   ", ndp_status=%u, ndl_status=%u",
 		   MAC2STR(peer->nmi_addr), notify.ndp_status,
 		   notify.ndl_status);
 
-	nan->cfg->ndp_action_notif(nan->cfg->cb_ctx, &notify);
+	if (nan->cfg->ndp_action_notif)
+		nan->cfg->ndp_action_notif(nan->cfg->cb_ctx, &notify);
 	nan_set_peer_timeout(nan, peer, NAN_NDP_SETUP_TIMEOUT_LONG, 0);
 }
 
@@ -1424,14 +1971,137 @@ static bool nan_peer_ndi_in_use(struct nan_peer *peer, const u8 *peer_ndi)
 }
 
 
+static void nan_terminate_ndps_for_ndi(struct nan_data *nan,
+				       struct nan_peer *peer,
+				       const u8 *peer_ndi)
+{
+	struct nan_ndp *ndp, *tndp, *curr_ndp;
+
+	curr_ndp = peer->ndp_setup.ndp;
+
+	dl_list_for_each_safe(ndp, tndp, &peer->ndps, struct nan_ndp, list) {
+		const u8 *ndp_peer_ndi = ndp->initiator ?
+			ndp->resp_ndi : ndp->init_ndi;
+
+		if (!ether_addr_equal(ndp_peer_ndi, peer_ndi))
+			continue;
+
+		dl_list_del(&ndp->list);
+
+		/* Temporarily set the NDP being disconnected */
+		peer->ndp_setup.ndp = ndp;
+		nan_ndp_disconnected(nan, peer, NAN_REASON_UNSPECIFIED_REASON,
+				     true);
+	}
+
+	/* Restore the current NDP */
+	peer->ndp_setup.ndp = curr_ndp;
+}
+
+
+static void nan_handle_idle_period(struct nan_data *nan)
+{
+	struct nan_peer *peer;
+	int next_timeout = 0;
+
+	eloop_cancel_timeout(nan_idle_period_timeout, nan, NULL);
+
+	if (!nan->cfg->get_peer_inactivity || !nan->cfg->max_ndl_idle_period)
+		return;
+
+	wpa_printf(MSG_DEBUG,
+		   "NAN: Handle idle period timeout: max_idle_period=%d sec",
+		   nan->cfg->max_ndl_idle_period);
+
+	dl_list_for_each(peer, &nan->peer_list, struct nan_peer, list) {
+		int peer_inactive = -1;
+		struct nan_ndp *pndp;
+
+		if (dl_list_empty(&peer->ndps) || !peer->ndl)
+			continue;
+
+		wpa_printf(MSG_DEBUG, "NAN: Check idle period for peer=" MACSTR,
+			   MAC2STR(peer->nmi_addr));
+
+		/* Find the minimal inactive time over all NDPs */
+		dl_list_for_each(pndp, &peer->ndps, struct nan_ndp, list) {
+			const u8 *local_ndi, *peer_ndi;
+			int inactive;
+
+			if (pndp->initiator) {
+				local_ndi = pndp->init_ndi;
+				peer_ndi = pndp->resp_ndi;
+			} else {
+				local_ndi = pndp->resp_ndi;
+				peer_ndi = pndp->init_ndi;
+			}
+
+			inactive =
+				nan->cfg->get_peer_inactivity(nan->cfg->cb_ctx,
+							      local_ndi,
+							      peer_ndi);
+			wpa_printf(MSG_DEBUG,
+				   "NAN: local=" MACSTR ", peer" MACSTR
+				   " : inactivity=%d sec",
+				   MAC2STR(local_ndi), MAC2STR(peer_ndi),
+				   inactive);
+
+			if (inactive < 0)
+				continue;
+
+			/*
+			 * peer_inactive would eventually hold the minimal
+			 * inactive time over all <local NDI, peer NDI> couples
+			 */
+			if (peer_inactive == -1 || inactive < peer_inactive)
+				peer_inactive = inactive;
+		}
+
+		wpa_printf(MSG_DEBUG, "NAN: Peer " MACSTR
+			   " has been inactive for %d seconds",
+			   MAC2STR(peer->nmi_addr), peer_inactive);
+
+		if (peer_inactive >= nan->cfg->max_ndl_idle_period) {
+			wpa_printf(MSG_DEBUG, "NAN: Peer " MACSTR
+				   " has been inactive for too long, removing NDPs",
+				   MAC2STR(peer->nmi_addr));
+			nan_peer_del_all_ndps(nan, peer->nmi_addr);
+			continue;
+		}
+
+		if (peer_inactive == -1)
+			peer_inactive = 0;
+
+		if (!next_timeout ||
+		    next_timeout >
+		    nan->cfg->max_ndl_idle_period - peer_inactive)
+			next_timeout =
+				nan->cfg->max_ndl_idle_period - peer_inactive;
+	}
+
+	wpa_printf(MSG_DEBUG, "NAN: Next idle period timeout in %d seconds",
+		   next_timeout);
+
+	if (next_timeout)
+		eloop_register_timeout(next_timeout, 0,
+				       nan_idle_period_timeout, nan, NULL);
+}
+
+
+static void nan_idle_period_timeout(void *eloop_ctx, void *timeout_ctx)
+{
+	nan_handle_idle_period(eloop_ctx);
+}
+
+
 static int nan_ndp_connected(struct nan_data *nan, struct nan_peer *peer)
 {
 	struct nan_ndp_connection_params params;
+	int ret;
 
 	os_memset(&params, 0, sizeof(params));
 
-	wpa_printf(MSG_DEBUG,
-		   "NAN: NDP connected notification peer=" MACSTR,
+	wpa_printf(MSG_DEBUG, "NAN: NDP connected notification peer=" MACSTR,
 		   MAC2STR(peer->nmi_addr));
 
 	os_memcpy(params.ndp_id.peer_nmi, peer->nmi_addr, ETH_ALEN);
@@ -1440,6 +2110,13 @@ static int nan_ndp_connected(struct nan_data *nan, struct nan_peer *peer)
 	params.ndp_id.id = peer->ndp_setup.ndp->ndp_id;
 	params.ssi = peer->ndp_setup.ssi;
 	params.ssi_len = peer->ndp_setup.ssi_len;
+
+	if (peer->ndp_setup.peer_interface_id_valid) {
+		wpa_printf(MSG_DEBUG,
+			   "NAN: NDP connected with peer interface id");
+
+		params.interface_id = peer->ndp_setup.peer_interface_id;
+	}
 
 	if (peer->ndp_setup.ndp->initiator) {
 		params.local_ndi = peer->ndp_setup.ndp->init_ndi;
@@ -1453,11 +2130,29 @@ static int nan_ndp_connected(struct nan_data *nan, struct nan_peer *peer)
 						     params.peer_ndi,
 						     params.local_ndi);
 	params.first_ndp = dl_list_empty(&peer->ndps);
+
+	if (peer->ndp_setup.sec.local_gtk.csid != NAN_CS_NONE)
+		params.local_gtk = &peer->ndp_setup.sec.local_gtk;
+
+	peer->ndp_setup.ndp->gtk_id = peer->ndp_setup.sec.peer_gtk.id;
+	if (peer->ndp_setup.sec.peer_gtk.id) {
+		params.peer_gtk = &peer->ndp_setup.sec.peer_gtk;
+		params.peer_gtk_rsc = peer->ndp_setup.sec.peer_gtk_rsc;
+	}
+
 	params.new_ndi_sta = !nan_peer_ndi_in_use(peer, params.peer_ndi);
-	if (nan->cfg->ndp_connected(nan->cfg->cb_ctx, &params)) {
-		wpa_printf(MSG_DEBUG,
-			   "NAN: NDP connected notification failed");
-		return -1;
+	if (nan->cfg->ndp_connected) {
+		ret = nan->cfg->ndp_connected(nan->cfg->cb_ctx, &params);
+		if (ret) {
+			wpa_printf(MSG_DEBUG,
+				   "NAN: NDP connected notification failed ret=%d",
+				   ret);
+			if (ret == -2)
+				nan_terminate_ndps_for_ndi(nan, peer,
+							   params.peer_ndi);
+
+			return ret;
+		}
 	}
 
 	/* Move the NDP to the list of tracked NDPs */
@@ -1465,6 +2160,7 @@ static int nan_ndp_connected(struct nan_data *nan, struct nan_peer *peer)
 	peer->ndp_setup.ndp = NULL;
 
 	nan_ndp_setup_stop(nan, peer);
+	nan_handle_idle_period(nan);
 
 	return 0;
 }
@@ -1476,7 +2172,7 @@ static void nan_ndp_disconnected(struct nan_data *nan, struct nan_peer *peer,
 {
 	const u8 *local_ndi, *peer_ndi;
 	struct nan_ndp_id ndp_id;
-	bool remove_sta;
+	bool remove_sta, fail;
 
 	os_memset(&ndp_id, 0, sizeof(ndp_id));
 
@@ -1503,21 +2199,33 @@ static void nan_ndp_disconnected(struct nan_data *nan, struct nan_peer *peer,
 	 */
 	remove_sta = !nan_peer_ndi_in_use(peer, peer_ndi);
 
-	nan->cfg->ndp_disconnected(nan->cfg->cb_ctx, &ndp_id,
-				   local_ndi, peer_ndi, reason,
-				   locally_generated, remove_sta);
+	/* Remove sec entry if no other NDP is using this peer NDI */
+	if (remove_sta)
+		nan_peer_del_sec_entry(&peer->info, peer_ndi);
+
+	/*
+	 * NAN_NDP_STATE_NONE means the NDP was not in progress, thus
+	 * the failure flag should be false.
+	 */
+	fail = peer->ndp_setup.state != NAN_NDP_STATE_NONE;
+
+	if (nan->cfg->ndp_disconnected)
+		nan->cfg->ndp_disconnected(nan->cfg->cb_ctx, &ndp_id,
+					   local_ndi, peer_ndi, reason,
+					   locally_generated, remove_sta,
+					   fail, peer->ndp_setup.ndp->gtk_id);
 
 	nan_ndp_setup_stop(nan, peer);
 }
 
 
-/*
+/**
  * nan_action_rx_ndp - Process a received NAN Data Path Action Frame
  * @nan: NAN module context from nan_init()
  * @peer: NAN peer
  * @msg: Parsed NAN message
  * @resp_oui: OUI subtype to use in case a response is needed
- * Return 0 on success; -1 on failure.
+ * Returns: 0 on success; -1 on failure.
  */
 static int nan_action_rx_ndp(struct nan_data *nan, struct nan_peer *peer,
 			     struct nan_msg *msg, enum nan_subtype resp_oui)
@@ -1533,7 +2241,7 @@ static int nan_action_rx_ndp(struct nan_data *nan, struct nan_peer *peer,
 
 	/*
 	 * NDP request: Also process the NDL/NDC/QoS attributes and store the
-	 * data without actually scheduling. send an indication to the
+	 * data without actually scheduling. Send an indication to the
 	 * encapsulating logic.
 	 */
 	if (peer->ndp_setup.state == NAN_NDP_STATE_REQ_RECV) {
@@ -1545,25 +2253,33 @@ static int nan_action_rx_ndp(struct nan_data *nan, struct nan_peer *peer,
 			return -1;
 		}
 
-		nan_ndp_action_notif(nan, peer);
+		if (peer->ndl->status == NAN_NDL_STATUS_REJECTED) {
+			nan_ndp_setup_failure(nan, peer,
+					      NAN_REASON_NDL_UNACCEPTABLE,
+					      false);
+			if (peer->ndl->send_naf_on_error)
+				nan_action_send(nan, peer, resp_oui);
+			nan_ndp_setup_stop(nan, peer);
+		} else {
+			nan_ndp_action_notif(nan, peer);
+		}
 		return 0;
 	}
 
 	/*
 	 * NDP was rejected by the peer. Clear the ongoing setup and send an
-	 * event. There is no need to send a NAF in this case.
+	 * event. There is no need to send an NAF in this case.
 	 */
 	if (peer->ndp_setup.status == NAN_NDP_STATUS_REJECTED) {
 		wpa_printf(MSG_DEBUG, "NAN: NAF: NDP rejected");
 
-		nan_ndp_disconnected(nan, peer,
-				     peer->ndp_setup.reason, false);
+		nan_ndp_disconnected(nan, peer, peer->ndp_setup.reason, false);
 		return 0;
 	}
 
 	/*
 	 * NDP state machine is either done or continued, need to trigger NDL
-	 * state machine
+	 * state machine.
 	 */
 	ret = nan_ndl_handle_ndl_attr(nan, peer, msg);
 	if (ret || !peer->ndl)
@@ -1599,7 +2315,7 @@ static int nan_action_rx_ndp(struct nan_data *nan, struct nan_peer *peer,
 	if (peer->ndp_setup.state == NAN_NDP_STATE_DONE &&
 	    peer->ndl->state == NAN_NDL_STATE_DONE) {
 		wpa_printf(MSG_DEBUG, "NAN: NAF: NDP setup done");
-		if (nan_configure_peer_schedule(nan, peer, &peer->ndl->sched) ||
+		if (nan_configure_peer_schedule(nan, peer, &nan->sched) ||
 		    nan_ndp_connected(nan, peer))
 			nan_ndp_disconnected(nan, peer,
 					     NAN_REASON_UNSPECIFIED_REASON,
@@ -1611,9 +2327,9 @@ static int nan_action_rx_ndp(struct nan_data *nan, struct nan_peer *peer,
 	ret = nan_action_send(nan, peer, resp_oui);
 	if (ret) {
 		wpa_printf(MSG_DEBUG,
-			   "NAN: NAF: failed to send NAF. Resetting ...");
-		nan_ndp_disconnected(nan, peer,
-				     NAN_REASON_UNSPECIFIED_REASON, true);
+			   "NAN: NAF: Failed to send NAF. Resetting..");
+		nan_ndp_disconnected(nan, peer, NAN_REASON_UNSPECIFIED_REASON,
+				     true);
 	}
 
 	nan_set_peer_timeout(nan, peer, NAN_NDP_SETUP_TIMEOUT_SHORT, 0);
@@ -1686,8 +2402,8 @@ static void nan_action_substitute_src(struct nan_data *nan,
 /*
  * nan_action_rx - Process a received NAN Action Frame
  * @nan: NAN module context from nan_init()
- * @mgmt: Pointer to the IEEE 802.11 management frame
- * @len: Length of the management frame in octets
+ * @mgmt: Pointer to the IEEE 802.11 Management frame
+ * @len: Length of the Management frame in octets
  * Return 0 on success; -1 on failure.
  */
 int nan_action_rx(struct nan_data *nan, const struct ieee80211_mgmt *mgmt,
@@ -1703,13 +2419,13 @@ int nan_action_rx(struct nan_data *nan, const struct ieee80211_mgmt *mgmt,
 
 	nan_action_substitute_src(nan, mgmt, len);
 
-	/* parse the NAF and validate its general structure */
+	/* Parse the NAF and validate its general structure */
+
 	ret = nan_parse_naf(nan, mgmt, len, &msg);
 	if (ret)
 		return ret;
 
-	ret = nan_add_peer(nan, mgmt->sa,
-			   mgmt->u.action.u.naf.variable,
+	ret = nan_add_peer(nan, mgmt->sa, mgmt->u.action.u.naf.variable,
 			   len - IEEE80211_MIN_ACTION_LEN(naf));
 	if (ret)
 		wpa_printf(MSG_DEBUG, "NAN: Failed to parse peer from NAF");
@@ -1740,6 +2456,8 @@ int nan_action_rx(struct nan_data *nan, const struct ieee80211_mgmt *mgmt,
 	case NAN_SUBTYPE_RANGING_RESPONSE:
 	case NAN_SUBTYPE_RANGING_TERMINATION:
 	case NAN_SUBTYPE_RANGING_REPORT:
+		ret = nan_action_rx_ranging(nan, peer, &msg);
+		goto done;
 	case NAN_SUBTYPE_SCHEDULE_REQUEST:
 	case NAN_SUBTYPE_SCHEDULE_RESPONSE:
 	case NAN_SUBTYPE_SCHEDULE_CONFIRM:
@@ -1759,19 +2477,18 @@ done:
 
 
 /*
- * nan_publish_instance_id_valid - Check is instance ID is a valid publish ID
- *
+ * nan_publish_instance_id_valid - Check if instance ID is a valid publish ID
  * @nan: NAN module context from nan_init()
  * @instance_id: Instance ID to check
- * @service_id: On return would hold the service ID if instance ID is valid
- * Return true iff there is a local publish service ID with the given instance
- * ID.
+ * @service_id: On return, holds the service ID if the instance ID is valid
+ * Returns: true if there is a local publish service ID with the given instance
+ * ID; false otherwise
  */
 bool nan_publish_instance_id_valid(struct nan_data *nan, u8 instance_id,
 				   u8 *service_id)
 {
 	if (!nan->cfg->is_valid_publish_id) {
-		wpa_printf(MSG_DEBUG,
+		wpa_printf(MSG_INFO,
 			   "NAN: is_valid_publish_id callback not defined");
 		return false;
 	}
@@ -1784,7 +2501,7 @@ bool nan_publish_instance_id_valid(struct nan_data *nan, u8 instance_id,
 /*
  * nan_set_cluster_id - Set the cluster ID
  * @nan: NAN module context from nan_init()
- * @cluster_id: the cluster ID (6 bytes)
+ * @cluster_id: The cluster ID (6 bytes)
  */
 void nan_set_cluster_id(struct nan_data *nan, const u8 *cluster_id)
 {
@@ -1855,33 +2572,31 @@ static struct nan_peer *nan_tx_status_get_peer(struct nan_data *nan,
 
 
 /*
- * nan_tx_status - Notification of the result of a transmitted NAN Action Frame
+ * nan_tx_status - Notification of the result of a transmitted NAN Action frame
  * @nan: NAN module context from nan_init()
  * @dst: Destination address of the transmitted frame
  * @data: The transmitted frame
  * @data_len: Length of the transmitted frame in octets
  * @acked: Whether the frame was acknowledged
- * Return 0 if the frame is a NAF and -1 if not.
+ * Returns: 0 if the frame is a NAF and -1 if not.
  */
 int nan_tx_status(struct nan_data *nan, const u8 *dst, const u8 *data,
-		  size_t data_len, u8 acked)
+		  size_t data_len, bool acked)
 {
 	struct nan_peer *peer;
 	const struct ieee80211_mgmt *mgmt = (const struct ieee80211_mgmt *)data;
 	u8 subtype;
 	int ret;
 
-	if (!nan_is_naf(nan, mgmt, data_len) || !dst)
+	if (!nan_is_naf(mgmt, data_len) || !dst)
 		return -1;
 
-	wpa_printf(MSG_DEBUG,
-		   "NAN: TX status: peer=" MACSTR " ,acked=%u",
+	wpa_printf(MSG_DEBUG, "NAN: TX status: peer=" MACSTR ", acked=%u",
 		   MAC2STR(dst), acked);
 
 	peer = nan_tx_status_get_peer(nan, dst);
 	if (!peer) {
-		wpa_printf(MSG_DEBUG,
-			   "NAN: TX status: peer not found");
+		wpa_printf(MSG_DEBUG, "NAN: TX status: peer not found");
 		return 0;
 	}
 
@@ -1893,12 +2608,11 @@ int nan_tx_status(struct nan_data *nan, const u8 *dst, const u8 *data,
 	if (ret || peer->ndp_setup.status == NAN_NDP_STATUS_REJECTED ||
 	    !peer->ndl || peer->ndl->status == NAN_NDL_STATUS_REJECTED) {
 		wpa_printf(MSG_DEBUG,
-			   "NAN: TX status: stopping NDP establishment. ret=%d",
-			ret);
+			   "NAN: TX status: Stopping NDP establishment. ret=%d",
+			   ret);
 
 		if (peer->ndp_setup.ndp)
-			nan_ndp_disconnected(nan, peer,
-					     peer->ndp_setup.reason,
+			nan_ndp_disconnected(nan, peer, peer->ndp_setup.reason,
 					     true);
 		return 0;
 	}
@@ -1906,9 +2620,9 @@ int nan_tx_status(struct nan_data *nan, const u8 *dst, const u8 *data,
 	/* Both state machines are done */
 	if (peer->ndp_setup.state == NAN_NDP_STATE_DONE &&
 	    peer->ndl->state == NAN_NDL_STATE_DONE) {
-		wpa_printf(MSG_DEBUG, "NAN: TX status:  NDP setup done");
+		wpa_printf(MSG_DEBUG, "NAN: TX status: NDP setup done");
 
-		if (nan_configure_peer_schedule(nan, peer, &peer->ndl->sched) ||
+		if (nan_configure_peer_schedule(nan, peer, &nan->sched) ||
 		    nan_ndp_connected(nan, peer))
 			nan_ndp_disconnected(nan, peer,
 					     NAN_REASON_UNSPECIFIED_REASON,
@@ -1931,18 +2645,36 @@ int nan_handle_ndp_setup(struct nan_data *nan, struct nan_ndp_params *params)
 
 	peer = nan_get_peer(nan, params->ndp_id.peer_nmi);
 	if (!peer) {
-		wpa_printf(MSG_DEBUG, "NAN: NDP Peer not found");
+		wpa_printf(MSG_DEBUG, "NAN: NDP peer not found");
+		return -1;
+	}
+
+	/*
+	 * If the peer is paired, select the CSID based on the pairing
+	 * information (and ignore the CSID in the parameters, if any).
+	 * Otherwise, make sure that PASN CSIDs are not used.
+	 */
+	if (peer->pairing.flags & NAN_PAIRING_FLAG_PAIRED) {
+		params->sec.csid = peer->pairing.pairing_csid;
+		wpa_printf(MSG_DEBUG,
+			   "NAN: Paired peer, selected CSID=%d from pairing",
+			   params->sec.csid);
+	} else if (NAN_CS_IS_PASN(params->sec.csid)) {
+		wpa_printf(MSG_DEBUG,
+			   "NAN: PASN CSID %d requires peer to be paired",
+			   params->sec.csid);
 		return -1;
 	}
 
 	switch (params->type) {
 	case NAN_NDP_ACTION_REQ:
-		params->ndp_id.id = ++nan->ndp_id_counter;
+		params->ndp_id.id = nan_get_next_ndp_id(nan);
 		ret = nan_ndp_setup_req(nan, peer, params);
 		if (ret)
 			return ret;
 
-		ret = nan_ndl_setup(nan, peer, params);
+		ret = nan_ndl_setup(nan, peer, params,
+				    peer->ndp_setup.dialog_token);
 		if (ret) {
 			nan_ndp_setup_stop(nan, peer);
 			return ret;
@@ -1950,12 +2682,11 @@ int nan_handle_ndp_setup(struct nan_data *nan, struct nan_ndp_params *params)
 
 		naf_oui = NAN_SUBTYPE_DATA_PATH_REQUEST;
 		timeout = NAN_NDP_SETUP_TIMEOUT_LONG;
-		ret = nan_configure_peer_schedule(nan, peer, &peer->ndl->sched);
+		ret = nan_configure_peer_schedule(nan, peer, &nan->sched);
 		if (ret) {
 			nan_ndp_setup_stop(nan, peer);
 			return ret;
 		}
-
 		break;
 	case NAN_NDP_ACTION_RESP:
 		/*
@@ -1970,19 +2701,20 @@ int nan_handle_ndp_setup(struct nan_data *nan, struct nan_ndp_params *params)
 		}
 
 		if (peer->ndp_setup.status != NAN_NDP_STATUS_REJECTED) {
-			ret = nan_ndl_setup(nan, peer, params);
+			ret = nan_ndl_setup(nan, peer, params,
+					    peer->ndp_setup.dialog_token);
 			if (!ret) {
 				ret = nan_configure_peer_schedule(nan, peer,
-								  &peer->ndl->sched);
+								  &nan->sched);
 				if (ret)
 					peer->ndl->send_naf_on_error = 1;
 			}
 
 			if (ret) {
 				if (peer->ndl && peer->ndl->send_naf_on_error) {
-					nan_ndp_setup_failure(nan, peer,
-							      NAN_REASON_NDL_UNACCEPTABLE,
-							      0);
+					nan_ndp_setup_failure(
+						nan, peer,
+						NAN_REASON_NDL_UNACCEPTABLE, 0);
 				} else {
 					nan_ndp_setup_stop(nan, peer);
 					return ret;
@@ -1993,22 +2725,31 @@ int nan_handle_ndp_setup(struct nan_data *nan, struct nan_ndp_params *params)
 		}
 
 		naf_oui = NAN_SUBTYPE_DATA_PATH_RESPONSE;
-		timeout = NAN_NDP_SETUP_TIMEOUT_SHORT;
+
+		/*
+		 * In case of counter proposal, allow the peer more time to
+		 * process the counter request.
+		 */
+		timeout = (peer->ndl &&
+			   peer->ndl->status == NAN_NDL_STATUS_CONTINUED) ?
+			NAN_NDP_SETUP_TIMEOUT_LONG :
+			NAN_NDP_SETUP_TIMEOUT_SHORT;
 		break;
 	case NAN_NDP_ACTION_CONF:
-		ret = nan_ndl_setup(nan, peer, params);
+		ret = nan_ndl_setup(nan, peer, params,
+				    peer->ndp_setup.dialog_token);
 		if (!ret) {
 			ret = nan_configure_peer_schedule(nan, peer,
-							  &peer->ndl->sched);
+							  &nan->sched);
 			if (ret)
 				peer->ndl->send_naf_on_error = 1;
 		}
 
 		if (ret) {
 			if (peer->ndl && peer->ndl->send_naf_on_error) {
-				nan_ndp_setup_failure(nan, peer,
-						      NAN_REASON_NDL_UNACCEPTABLE,
-						      0);
+				nan_ndp_setup_failure(
+					nan, peer,
+					NAN_REASON_NDL_UNACCEPTABLE, 0);
 			} else {
 				nan_ndp_setup_stop(nan, peer);
 				return ret;
@@ -2033,12 +2774,9 @@ int nan_handle_ndp_setup(struct nan_data *nan, struct nan_ndp_params *params)
 	}
 
 	ret = nan_action_send(nan, peer, naf_oui);
-	if (ret)
-		wpa_printf(MSG_DEBUG,
-			   "NAN: Failed sending NAF. Resetting: ret=%d",
-			   ret);
-
 	if (ret) {
+		wpa_printf(MSG_DEBUG,
+			   "NAN: Failed sending NAF. Resetting: ret=%d", ret);
 		nan_ndp_disconnected(nan, peer, peer->ndp_setup.reason, true);
 		return 0;
 	}
@@ -2050,7 +2788,7 @@ int nan_handle_ndp_setup(struct nan_data *nan, struct nan_ndp_params *params)
 
 void nan_ndp_terminated(struct nan_data *nan, struct nan_peer *peer,
 			struct nan_ndp_id *ndp_id, const u8 *local_ndi,
-			const u8 *peer_ndi, enum nan_reason reason)
+			const u8 *peer_ndi, enum nan_reason reason, u8 gtk_id)
 {
 	/*
 	 * Remove the NDI station only if no other NDP is using the same
@@ -2059,8 +2797,14 @@ void nan_ndp_terminated(struct nan_data *nan, struct nan_peer *peer,
 	 */
 	bool remove_sta = !nan_peer_ndi_in_use(peer, peer_ndi);
 
-	nan->cfg->ndp_disconnected(nan->cfg->cb_ctx, ndp_id, local_ndi,
-				   peer_ndi, reason, false, remove_sta);
+	/* Remove sec entry if no other NDP is using this peer NDI */
+	if (remove_sta)
+		nan_peer_del_sec_entry(&peer->info, peer_ndi);
+
+	if (nan->cfg->ndp_disconnected)
+		nan->cfg->ndp_disconnected(nan->cfg->cb_ctx, ndp_id, local_ndi,
+					   peer_ndi, reason, false, remove_sta,
+					   false, gtk_id);
 
 	/* Need to also remove the NDL if it is not needed */
 	if (dl_list_empty(&peer->ndps) && !peer->ndp_setup.ndp)
@@ -2068,36 +2812,33 @@ void nan_ndp_terminated(struct nan_data *nan, struct nan_peer *peer,
 }
 
 
-int nan_peer_get_device_capabilities(struct nan_data *nan, const u8 *addr,
-				     u8 map_id,
-				     struct nan_device_capabilities *capa)
+struct nan_device_capabilities *
+nan_peer_get_device_capabilities(struct nan_data *nan, const u8 *addr,
+				 u8 map_id)
 {
 	struct nan_dev_capa_entry *cur, *next;
 	struct nan_peer *peer;
 
-	if (!nan || !capa)
-		return -1;
+	if (!nan)
+		return NULL;
 
 	peer = nan_get_peer(nan, addr);
 	if (!peer)
-		return -1;
+		return NULL;
 
 	dl_list_for_each_safe(cur, next, &peer->info.dev_capa,
 			      struct nan_dev_capa_entry, list) {
-		if (cur->map_id == map_id) {
-			*capa = cur->capa;
-			return 0;
-		}
+		if (cur->map_id == map_id)
+			return &cur->capa;
 	}
 
-	return  -1;
+	return NULL;
 }
 
 
 int nan_peer_get_tk(struct nan_data *nan, const u8 *addr,
 		    const u8 *peer_ndi, const u8 *local_ndi,
-		    u8 *tk, size_t *tk_len,
-		    enum nan_cipher_suite_id *csid)
+		    u8 *tk, size_t *tk_len, enum nan_cipher_suite_id *csid)
 {
 	struct nan_peer *peer;
 
@@ -2109,6 +2850,26 @@ int nan_peer_get_tk(struct nan_data *nan, const u8 *addr,
 		return -1;
 
 	return nan_sec_get_tk(nan, peer, peer_ndi, local_ndi, tk, tk_len, csid);
+}
+
+int nan_peer_get_nd_pmk(struct nan_data *nan, const u8 *addr, u8 *nd_pmk)
+{
+	struct nan_peer *peer;
+
+	if (!nan || !addr || !nd_pmk)
+		return -1;
+
+	peer = nan_get_peer(nan, addr);
+	if (!peer)
+		return -1;
+	if (!(peer->pairing.flags & NAN_PAIRING_FLAG_PAIRED)) {
+		return -1;
+	}
+	if (!peer->pairing.pasn) {
+		return -1;
+	}
+	os_memcpy(nd_pmk, peer->pairing.pasn->nd_pmk, PMK_LEN);
+	return 0;
 }
 
 
@@ -2139,154 +2900,188 @@ const struct nan_pairing_cfg * nan_peer_get_pairing_cfg(struct nan_data *nan,
 }
 
 
-static void nan_peer_get_committed_avail(struct nan_data *nan,
-					 struct nan_peer *peer,
-					 struct nan_peer_schedule *sched)
+static bool
+nan_peer_channel_in_local_sched(const struct nan_data *nan,
+				int peer_ctrl_freq,
+				const struct nan_schedule *local_sched)
 {
-	struct nan_avail_entry *avail;
+	unsigned int i;
 
-	dl_list_for_each(avail, &peer->info.avail_entries,
-			 struct nan_avail_entry, list) {
-		struct nan_map *map;
-		struct nan_map_chan *chan;
-		struct nan_sched_chan schan;
-		const struct oper_class_map *op;
-		u8 chan_id;
-		bool committed;
-		int freq, bw, center_freq1, center_freq2, idx;
-		u8 i;
+	/* It's enough to compare the control freqs to ensure compatibility */
+	for (i = 0; i < local_sched->n_chans; i++) {
+		if (peer_ctrl_freq == local_sched->chans[i].chan.freq)
+			return true;
+	}
 
-		if (avail->type != NAN_AVAIL_ENTRY_CTRL_TYPE_COMMITTED &&
-		    avail->type != NAN_AVAIL_ENTRY_CTRL_TYPE_COND)
-			continue;
+	return false;
+}
 
-		/*
-		 * This should not happen in practice as committed and
-		 * conditional entries should have only a single channel entry
-		 */
-		if (avail->n_band_chan != 1) {
-			wpa_printf(MSG_DEBUG,
-				   "NAN: Skip availability entry with n_band_chan=%u",
-				   avail->n_band_chan);
-			continue;
-		}
 
-		/* Get all the channel parameters */
-		op = get_oper_class(NULL, avail->band_chan[0].u.chan.op_class);
-		if (!op) {
-			wpa_printf(MSG_DEBUG,
-				   "NAN: Unknown operating class %u",
-				   avail->band_chan[0].u.chan.op_class);
-			continue;
-		}
+static void
+nan_peer_get_committed_avail_add(const struct nan_data *nan,
+				 const struct nan_peer *peer,
+				 const struct nan_avail_entry *avail,
+				 const struct nan_schedule *local_sched,
+				 struct nan_peer_schedule *sched)
+{
+	struct nan_map *map;
+	struct nan_map_chan *chan;
+	struct nan_sched_chan schan;
+	const struct oper_class_map *op;
+	u8 chan_id;
+	bool committed;
+	int freq, bw, center_freq1, center_freq2, idx;
+	u8 i;
+	const struct nan_band_chan *band_chan;
+	const struct nan_chan_entry *bc_chan;
 
-		idx = ffs(le_to_host16(avail->band_chan[0].u.chan.chan_bitmap)) - 1;
+	if (avail->type != NAN_AVAIL_ENTRY_CTRL_TYPE_COMMITTED &&
+	    avail->type != NAN_AVAIL_ENTRY_CTRL_TYPE_COND)
+		return;
+
+	/*
+	 * This should not happen in practice as committed and conditional
+	 * entries should have only a single channel entry.
+	 */
+	if (avail->n_band_chan != 1) {
+		wpa_printf(MSG_DEBUG,
+			   "NAN: Skip availability entry with n_band_chan=%u",
+			   avail->n_band_chan);
+		return;
+	}
+
+	band_chan = &avail->band_chan[0];
+	bc_chan = &band_chan->u.chan;
+
+	/* Get all the channel parameters */
+	op = get_oper_class(NULL, band_chan->u.chan.op_class);
+	if (!op) {
+		wpa_printf(MSG_DEBUG, "NAN: Unknown operating class %u",
+			   band_chan->u.chan.op_class);
+		return;
+	}
+
+	idx = ffs(le_to_host16(bc_chan->chan_bitmap)) - 1;
+	if (idx < 0) {
+		wpa_printf(MSG_DEBUG,
+			   "NAN: No channel found in chan_bitmap 0x%04x for oper_class %u",
+			   le_to_host16(bc_chan->chan_bitmap),
+			   bc_chan->op_class);
+		return;
+	}
+
+	chan_id = op_class_idx_to_chan(op, idx);
+	if (!chan_id) {
+		wpa_printf(MSG_DEBUG,
+			   "NAN: No channel found for oper_class %u idx %u",
+			   bc_chan->op_class, idx);
+		return;
+	}
+
+	freq = ieee80211_chan_to_freq(NULL, bc_chan->op_class, chan_id);
+	bw = oper_class_bw_to_int(op);
+
+	center_freq2 = 0;
+	if (op->op_class < 128) {
+		center_freq1 = ieee80211_get_center_freq(freq, op->bw);
+	} else if (op->op_class > 130) {
+		wpa_printf(MSG_DEBUG, "NAN: Missing support for op_class %u",
+			   op->op_class);
+		return;
+	} else {
+		idx = ffs(bc_chan->pri_chan_bitmap) - 1;
 		if (idx < 0) {
 			wpa_printf(MSG_DEBUG,
-				   "NAN: No channel found in chan_bitmap 0x%04x for oper_class %u",
-				   le_to_host16(avail->band_chan[0].u.chan.chan_bitmap),
-				   avail->band_chan[0].u.chan.op_class);
-			continue;
+				   "NAN: No primary channel found in pri_chan_bitmap 0x%04x",
+				   le_to_host16(bc_chan->pri_chan_bitmap));
+			return;
 		}
 
-		chan_id = op_class_idx_to_chan(op, idx);
-		if (!chan_id) {
-			wpa_printf(MSG_DEBUG,
-				   "NAN: No channel found for oper_class %u idx %u",
-				   avail->band_chan[0].u.chan.op_class, idx);
-			continue;
-		}
+		center_freq1 = freq;
+		if (op->bw == BW80 || op->bw == BW80P80)
+			freq = freq - 30 + idx * 20;
+		else if (op->bw == BW160)
+			freq = freq - 70 + idx * 20;
 
-		freq = ieee80211_chan_to_freq(NULL,
-					      avail->band_chan[0].u.chan.op_class,
-					      chan_id);
-		bw = oper_class_bw_to_int(op);
-
-		center_freq2 = 0;
-		if (op->op_class < 128) {
-			center_freq1 = ieee80211_get_center_freq(freq, op->bw);
-		} else if (op->op_class > 130) {
-			wpa_printf(MSG_DEBUG,
-				   "NAN: Missing support for op_class %u",
-				   op->op_class);
-			continue;
-		} else {
-			idx = ffs(avail->band_chan[0].u.chan.pri_chan_bitmap) - 1;
-			if (idx < 0) {
-				wpa_printf(MSG_DEBUG,
-					   "NAN: No primary channel found in pri_chan_bitmap 0x%04x",
-					   le_to_host16(avail->band_chan[0].u.chan.pri_chan_bitmap));
-				continue;
-			}
-
-			center_freq1 = freq;
-			if (op->bw == BW80 || op->bw == BW80P80)
-				freq = freq - 30 + idx * 20;
-			else if (op->bw == BW160)
-				freq = freq - 70 + idx * 20;
-
-			/* TODO: Missing support for 80 + 80 */
-		}
-
-		/* Assume committed for conditional slots if setup is done */
-		committed = (avail->type ==
-			     NAN_AVAIL_ENTRY_CTRL_TYPE_COMMITTED) ||
-			    (avail->type ==
-			     NAN_AVAIL_ENTRY_CTRL_TYPE_COND &&
-			     peer->ndl->state == NAN_NDL_STATE_DONE &&
-			     peer->ndl->status == NAN_NDL_STATUS_ACCEPTED);
-
-		/* Find map ID entry if already exists */
-		for (i = 0; i < sched->n_maps; i++)
-			if (sched->maps[i].map_id == avail->map_id)
-				break;
-
-		map = &sched->maps[i];
-		if (i == sched->n_maps) {
-			if (sched->n_maps == NAN_MAX_MAPS) {
-				wpa_printf(MSG_DEBUG,
-					   "NAN: Too many map entries in schedule");
-				continue;
-			}
-			sched->n_maps++;
-		}
-
-		map->map_id = avail->map_id;
-
-		os_memset(&schan, 0, sizeof(schan));
-
-		/* Find channel entry if already exists */
-		for (i = 0; i < map->n_chans; i++) {
-			if (map->chans[i].committed != committed)
-				continue;
-
-			if (map->chans[i].chan.freq == freq &&
-			    map->chans[i].chan.bandwidth == bw &&
-			    map->chans[i].chan.center_freq1 == center_freq1 &&
-			    map->chans[i].chan.center_freq2 == center_freq2)
-				break;
-		}
-
-		chan = &map->chans[i];
-		if (i == map->n_chans) {
-			if (map->n_chans == NAN_MAX_CHAN_ENTRIES) {
-				wpa_printf(MSG_DEBUG,
-					   "NAN: Too many channel entries in schedule map_id=%u",
-					   map->map_id);
-				continue;
-			}
-			map->n_chans++;
-		}
-
-		chan->committed = committed;
-		chan->rx_nss = avail->rx_nss;
-		chan->chan.freq = freq;
-		chan->chan.bandwidth = bw;
-		chan->chan.center_freq1 = center_freq1;
-		chan->chan.center_freq2 = center_freq2;
-
-		os_memcpy(&chan->tbm, &avail->tbm, sizeof(avail->tbm));
+		/* TODO: Missing support for 80 + 80 */
 	}
+
+	/* Skip channels that are not in local schedule */
+	if (local_sched &&
+	    !nan_peer_channel_in_local_sched(nan, freq, local_sched))
+		return;
+
+	/* Assume committed for conditional slots if setup is done */
+	committed = (avail->type == NAN_AVAIL_ENTRY_CTRL_TYPE_COMMITTED) ||
+		(avail->type == NAN_AVAIL_ENTRY_CTRL_TYPE_COND &&
+		 peer->ndl->state == NAN_NDL_STATE_DONE &&
+		 peer->ndl->status == NAN_NDL_STATUS_ACCEPTED);
+
+	/* Find map ID entry if already exists */
+	for (i = 0; i < sched->n_maps; i++)
+		if (sched->maps[i].map_id == avail->map_id)
+			break;
+
+	map = &sched->maps[i];
+	if (i == sched->n_maps) {
+		if (sched->n_maps == NAN_MAX_MAPS) {
+			wpa_printf(MSG_DEBUG,
+				   "NAN: Too many map entries in schedule");
+			return;
+		}
+		sched->n_maps++;
+	}
+
+	map->map_id = avail->map_id;
+
+	os_memset(&schan, 0, sizeof(schan));
+
+	/* Find channel entry if already exists */
+	for (i = 0; i < map->n_chans; i++) {
+		if (map->chans[i].committed != committed)
+			return;
+
+		if (map->chans[i].chan.freq == freq &&
+		    map->chans[i].chan.bandwidth == bw &&
+		    map->chans[i].chan.center_freq1 == center_freq1 &&
+		    map->chans[i].chan.center_freq2 == center_freq2)
+			break;
+	}
+
+	chan = &map->chans[i];
+	if (i == map->n_chans) {
+		if (map->n_chans == NAN_MAX_CHAN_ENTRIES) {
+			wpa_printf(MSG_DEBUG,
+				   "NAN: Too many channel entries in schedule map_id=%u",
+				   map->map_id);
+			return;
+		}
+		map->n_chans++;
+	}
+
+	chan->committed = committed;
+	chan->rx_nss = avail->rx_nss;
+	chan->chan.freq = freq;
+	chan->chan.bandwidth = bw;
+	chan->chan.center_freq1 = center_freq1;
+	chan->chan.center_freq2 = center_freq2;
+
+	os_memcpy(&chan->tbm, &avail->tbm, sizeof(avail->tbm));
+}
+
+
+static void
+nan_peer_get_committed_avail(const struct nan_data *nan,
+			     const struct nan_peer *peer,
+			     const struct nan_schedule *local_sched,
+			     struct nan_peer_schedule *sched)
+{
+	const struct nan_avail_entry *avail;
+
+	dl_list_for_each(avail, &peer->info.avail_entries,
+			 struct nan_avail_entry, list)
+		nan_peer_get_committed_avail_add(nan, peer, avail,
+						 local_sched, sched);
 }
 
 
@@ -2312,10 +3107,8 @@ static void nan_peer_set_sched(struct nan_data *nan, struct nan_peer *peer,
 	}
 
 	/* Convert the schedule the availability entries */
-	ret = nan_sched_entries_to_avail_entries(nan,
-						 &sched_entries,
-						 (u8 *)sched_buf,
-						 sched_buf_len);
+	ret = nan_sched_entries_to_avail_entries(nan, &sched_entries,
+						 sched_buf, sched_buf_len);
 	if (ret) {
 		wpa_printf(MSG_DEBUG,
 			   "NAN: Failed to parse peer schedule entries");
@@ -2324,11 +3117,11 @@ static void nan_peer_set_sched(struct nan_data *nan, struct nan_peer *peer,
 
 	/*
 	 * For each schedule entry find the corresponding map in the committed
-	 * schedule and store the copy of the time bitmap
+	 * schedule and store the copy of the time bitmap.
 	 */
 	dl_list_for_each(cur, &sched_entries, struct nan_avail_entry, list) {
 		struct nan_map *map;
-		u8 i;
+		unsigned int i;
 
 		for (i = 0; i < sched->n_maps; i++) {
 			map = &sched->maps[i];
@@ -2386,7 +3179,7 @@ static void nan_peer_get_immut_sched(struct nan_data *nan,
  * @nan: NAN module context from nan_init()
  * @addr: NAN MAC address of the peer
  * @sched: on return would hold the schedule information.
- * Return 0 on success; -1 otherwise.
+ * Returns: 0 on success; -1 otherwise.
  */
 int nan_peer_get_schedule_info(struct nan_data *nan, const u8 *addr,
 			       struct nan_peer_schedule *sched)
@@ -2402,19 +3195,23 @@ int nan_peer_get_schedule_info(struct nan_data *nan, const u8 *addr,
 	if (!peer)
 		return -1;
 
-	nan_peer_get_committed_avail(nan, peer, sched);
+	nan_peer_get_committed_avail(nan, peer, NULL, sched);
 	nan_peer_get_ndc_sched(nan, peer, sched);
 	nan_peer_get_immut_sched(nan, peer, sched);
 
+	if (peer->ndl)
+		sched->max_idle_period = peer->ndl->max_idle_period;
+
 	return 0;
 }
+
 
 /*
  * nan_peer_get_pot_avail - Get peer's potential availability entries
  * @nan: NAN module context from nan_init()
  * @addr: NAN MAC address of the peer
- * @pot_avail: On return would hold the potential availability entries.
- * Return 0 on success; -1 otherwise.
+ * @pot_avail: On return, holds the potential availability entries.
+ * Returns 0 on success, -1 on failure
  */
 int nan_peer_get_pot_avail(struct nan_data *nan, const u8 *addr,
 			   struct nan_peer_potential_avail *pot_avail)
@@ -2452,20 +3249,26 @@ int nan_peer_get_pot_avail(struct nan_data *nan, const u8 *addr,
 		pot->is_band = avail->band_chan_type == NAN_TYPE_BAND;
 
 		for (i = 0; i < avail->n_band_chan; i++, pot->n_band_chan++) {
+			const struct nan_band_chan *band_chan;
+
 			if (pot->n_band_chan == NAN_MAX_CHAN_ENTRIES) {
 				wpa_printf(MSG_DEBUG,
 					   "NAN: Too many band_chan entries stored for potential entry");
 				break;
 			}
 
+			band_chan = &avail->band_chan[i];
+
 			if (pot->is_band) {
 				pot->entries[i].band_id =
-					avail->band_chan[i].u.band_id;
+					band_chan->u.band_id;
 			} else {
-				pot->entries[i].op_class =
-					avail->band_chan[i].u.chan.op_class;
+				const struct nan_chan_entry *bc_chan;
+
+				bc_chan = &band_chan->u.chan;
+				pot->entries[i].op_class = bc_chan->op_class;
 				pot->entries[i].chan_bitmap =
-					le_to_host16(avail->band_chan[i].u.chan.chan_bitmap);
+					le_to_host16(bc_chan->chan_bitmap);
 			}
 		}
 	}
@@ -2474,9 +3277,8 @@ int nan_peer_get_pot_avail(struct nan_data *nan, const u8 *addr,
 }
 
 
-/*
+/**
  * nan_convert_sched_to_avail_attrs - Convert NAN schedule to availability attrs
- *
  * @nan: NAN module context from nan_init()
  * @map_ids_bitmap: Bitmap of map IDs for which NAN availability attributes
  * should be added. Not all map IDs are covered by &chans. For map IDs that
@@ -2486,23 +3288,23 @@ int nan_peer_get_pot_avail(struct nan_data *nan, const u8 *addr,
  * @n_chans: Number of channel entries in chans
  * @chans: Channel entries
  * @buf: Buffer to which the availability attributes will be added
- * Return 0 on success; -1 on failure
+ * @include_potential: Whether to include potential availability entries
+ * Returns: 0 on success; -1 on failure
  *
- * Convert the given NAN schedule information to availability attributes
- * and add them to the given buffer. For each given map ID the get_chans()
- * callback will be used to get the channel entries for the potential
- * availability entries.
+ * Convert the given NAN schedule information to availability attributes and add
+ * them to the given buffer. For each given map ID the get_chans() callback will
+ * be used to get the channel entries for the potential availability entries.
  */
 int nan_convert_sched_to_avail_attrs(struct nan_data *nan, u8 sequence_id,
 				     u32 map_ids_bitmap,
 				     size_t n_chans,
 				     struct nan_chan_schedule *chans,
-				     struct wpabuf *buf)
+				     struct wpabuf *buf,
+				     bool include_potential)
 {
-	return nan_add_avail_attrs(nan, sequence_id,
-				   map_ids_bitmap,
+	return nan_add_avail_attrs(nan, sequence_id, map_ids_bitmap,
 				   NAN_AVAIL_ENTRY_CTRL_TYPE_COND,
-				   n_chans, chans, buf);
+				   n_chans, chans, buf, include_potential);
 }
 
 
@@ -2521,8 +3323,7 @@ bool nan_peer_pairing_supported(struct nan_data *nan, const u8 *addr)
 }
 
 
-bool nan_peer_npk_nik_caching_supported(struct nan_data *nan,
-					const u8 *addr)
+bool nan_peer_npk_nik_caching_supported(struct nan_data *nan, const u8 *addr)
 {
 	struct nan_peer *peer;
 
@@ -2537,14 +3338,13 @@ bool nan_peer_npk_nik_caching_supported(struct nan_data *nan,
 }
 
 
-/*
+/**
  * nan_peer_del_all_ndps - Delete all NDPs with a given peer
- *
  * @nan: NAN module context from nan_init()
  * @addr: NAN MAC address of the peer
- * Return 0 on success; -1 on failure.
+ * Returns: 0 on success, -1 on failure
  *
- * The function deletes all NDPs with the given peer and stops any ongoing
+ * This function deletes all NDPs with the given peer and stops any ongoing
  * NDP setup. It also resets the NDL state machine and flushes any security
  * context with the peer. The function doesn't delete the peer itself and
  * doesn't send any NAFs to the peer notifying about the deletions.
@@ -2561,18 +3361,18 @@ int nan_peer_del_all_ndps(struct nan_data *nan, const u8 *addr)
 	if (!peer)
 		return -1;
 
-	wpa_printf(MSG_DEBUG,
-		   "NAN: Deleting all NDPs with peer " MACSTR,
+	wpa_printf(MSG_DEBUG, "NAN: Deleting all NDPs with peer " MACSTR,
 		   MAC2STR(addr));
-
-	dl_list_for_each_safe(ndp, tndp, &peer->ndps,
-			      struct nan_ndp, list) {
-		dl_list_del(&ndp->list);
-		os_free(ndp);
-	}
 
 	if (peer->ndp_setup.ndp)
 		nan_ndp_setup_stop(nan, peer);
+
+	dl_list_for_each_safe(ndp, tndp, &peer->ndps, struct nan_ndp, list) {
+		dl_list_del(&ndp->list);
+		peer->ndp_setup.ndp = ndp;
+		nan_ndp_disconnected(nan, peer, NAN_REASON_UNSPECIFIED_REASON,
+				     true);
+	}
 
 	nan_ndl_reset(nan, peer);
 	nan_peer_flush_sec(&peer->info);
@@ -2581,13 +3381,12 @@ int nan_peer_del_all_ndps(struct nan_data *nan, const u8 *addr)
 }
 
 
-/*
+/**
  * nan_get_peer_elems - Get element container data for a peer
- *
  * @nan: NAN module context from nan_init()
  * @addr: NAN MAC address of the peer
  * @elems: On return, pointer to the element container data
- * Return: Length of the element data on success; -1 on failure
+ * Returns: Length of the element data on success; -1 on failure
  *
  * Retrieve the element container data associated with a peer. The function
  * first looks for an entry with map_id 0. If not found and the peer has an
@@ -2606,8 +3405,8 @@ int nan_get_peer_elems(struct nan_data *nan, const u8 *addr, u8 **elems)
 		return -1;
 
 	if (peer->ndl) {
-		struct nan_sched_entry *peer_ndc =
-			(void *)peer->ndl->ndc_sched;
+		const struct nan_sched_entry *peer_ndc =
+			(const struct nan_sched_entry *) peer->ndl->ndc_sched;
 
 		if (peer_ndc &&
 		    peer->ndl->ndc_sched_len >= sizeof(*peer_ndc))
@@ -2627,14 +3426,13 @@ int nan_get_peer_elems(struct nan_data *nan, const u8 *addr, u8 **elems)
 	}
 
 	/*
-	 * TODO: Properly support different elements per map_id,
-	 * currently take the elements that correspond to the NDC
-	 * channel if available.
+	 * TODO: Properly support different elements per map_id. For now, take
+	 * the elements that correspond to the NDC* channel if available.
 	 * Currently upper layers don't support configuring different
 	 * elements per map_id. Until that is changed, take the map_id
-	 * corresponding to the NDC channel as it at least must intersect
-	 * with the local schedule. If no such entry exists, return the
-	 * first entry found.
+	 * corresponding to the NDC channel as it at least must intersect with
+	 * the local schedule. If no such entry exists, return the first entry
+	 * found.
 	 */
 	dl_list_for_each(entry, &peer->info.element_container,
 			 struct nan_elem_container_entry, list) {
@@ -2650,12 +3448,11 @@ int nan_get_peer_elems(struct nan_data *nan, const u8 *addr, u8 **elems)
 
 /**
  * nan_set_bootstrap_configuration - Set NAN bootstrap configuration
- *
  * @nan: NAN module context from nan_init()
  * @supported_bootstrap_methods: Bitmap of supported bootstrap methods
  * @auto_accept_bootstrap_methods: Bitmap of bootstrap methods to auto-accept
  * @bootstrap_comeback_timeout: Timeout in TUs for bootstrap comeback
- * Return 0 on success; -1 on failure.
+ * Returns: 0 on success, -1 on failure.
  */
 int nan_set_bootstrap_configuration(struct nan_data *nan,
 				    u16 supported_bootstrap_methods,
@@ -2671,4 +3468,310 @@ int nan_set_bootstrap_configuration(struct nan_data *nan,
 	nan->cfg->bootstrap_comeback_timeout = bootstrap_comeback_timeout;
 
 	return 0;
+}
+
+
+/**
+ * nan_is_ndpe_supported - Check if NDPE attribute is supported with peer
+ * @nan: NAN module context from nan_init()
+ * @peer: NAN peer
+ * Returns: true if the peer supports NDPE attribute; false otherwise.
+ */
+bool nan_is_ndpe_supported(struct nan_data *nan, const struct nan_peer *peer)
+{
+	struct nan_dev_capa_entry *cur;
+
+	if (!nan || !peer)
+		return false;
+
+	dl_list_for_each(cur, &peer->info.dev_capa,
+			 struct nan_dev_capa_entry, list) {
+		/*
+		 * Take the first one, as NDPE support should be identical
+		 * across all attributes.
+		 */
+		return !!(cur->capa.capa & NAN_DEV_CAPA_NDPE_ATTR_SUPP);
+	}
+
+	return false;
+}
+
+
+/**
+ * nan_set_mgmt_group_cipher - Set NAN management group cipher
+ * @nan: Pointer to NAN data structure
+ * @cipher: Cipher suite to be set (WPA_CIPHER_AES_128_CMAC or
+ *	WPA_CIPHER_BIP_GMAC_256)
+ * Returns: 0 on success, -1 on failure
+ *
+ * This function sets the management group cipher for NAN communication.
+ * The cipher can only be changed when NAN is not started.
+ */
+int nan_set_mgmt_group_cipher(struct nan_data *nan, int cipher)
+{
+	if (!nan)
+		return -1;
+
+	if (nan->nan_started) {
+		wpa_printf(MSG_DEBUG,
+			   "NAN: Cannot set NAN management group cipher while NAN is started");
+		return -1;
+	}
+
+	if (cipher != WPA_CIPHER_AES_128_CMAC &&
+	    cipher != WPA_CIPHER_BIP_GMAC_256) {
+		wpa_printf(MSG_DEBUG,
+			   "NAN: Unsupported NAN management group cipher %d",
+			   cipher);
+		return -1;
+	}
+
+	if (cipher == WPA_CIPHER_BIP_GMAC_256)
+		nan->cfg->security_capab |=
+			NAN_CS_INFO_CAPA_IGTK_USE_NCS_BIP_GMAC_256;
+	else
+		nan->cfg->security_capab &=
+			~NAN_CS_INFO_CAPA_IGTK_USE_NCS_BIP_GMAC_256;
+	return 0;
+}
+
+
+/**
+ * nan_set_beacon_prot - Enable or disable NAN beacon protection
+ * @nan: Pointer to NAN data structure
+ * @enable: true to enable beacon protection, false to disable
+ * Returns: 0 on success, -1 on failure
+ *
+ * This function enables or disables NAN beacon protection. Beacon protection
+ * can only be changed when NAN is not started. Additionally, the device must
+ * support management frame protection for beacon protection to be enabled.
+ */
+int nan_set_beacon_prot(struct nan_data *nan, bool enable)
+{
+	u8 gtk_supp;
+
+	if (!nan)
+		return -1;
+
+	if (nan->nan_started) {
+		wpa_printf(MSG_DEBUG,
+			   "NAN: Cannot change beacon protection setting while NAN is started");
+		return -1;
+	}
+
+	if (((nan->cfg->security_capab & NAN_CS_INFO_CAPA_GTK_SUPP_MASK) >>
+	     NAN_CS_INFO_CAPA_GTK_SUPP_POS) == NAN_CS_INFO_CAPA_GTK_SUPP_NONE) {
+		if (enable) {
+			wpa_printf(MSG_DEBUG,
+				   "NAN: Management frame protection is not supported by the device");
+			return -1;
+		}
+		return 0;
+	}
+
+	if (enable)
+		gtk_supp = NAN_CS_INFO_CAPA_GTK_SUPP_ALL;
+	else
+		gtk_supp = NAN_CS_INFO_CAPA_GTK_SUPP_NO_BIGTK;
+
+	nan->cfg->security_capab &= ~NAN_CS_INFO_CAPA_GTK_SUPP_MASK;
+	nan->cfg->security_capab |= gtk_supp << NAN_CS_INFO_CAPA_GTK_SUPP_POS;
+	return 0;
+}
+
+
+/**
+ * nan_set_max_ndl_idle_period - Set maximum NDL idle period
+ * @nan: Pointer to NAN data structure
+ * @max_idle_period: Maximum idle period in seconds
+ * Returns: 0 on success, -1 on failure
+ */
+int nan_set_max_ndl_idle_period(struct nan_data *nan, u16 max_idle_period)
+{
+	if (!nan)
+		return -1;
+
+	if (!nan->cfg->get_peer_inactivity) {
+		wpa_printf(MSG_DEBUG,
+			   "NAN: Cannot set max NDL idle period as get_peer_inactivity callback is not set");
+		return -1;
+	}
+
+	wpa_printf(MSG_DEBUG,
+		   "NAN: Setting max NDL idle period to %u (prev=%u) seconds",
+		   max_idle_period, nan->cfg->max_ndl_idle_period);
+
+	nan->cfg->max_ndl_idle_period = max_idle_period;
+
+	if (!nan->nan_started)
+		return 0;
+
+	/*
+	 * Handle the current timeout. If a positive idle period is set
+	 * configure the timeout logic to run in 1 second (as calling it
+	 * immediately could cause NDP termination in the same context, and
+	 * the caller might be able to handle it).
+	 */
+	eloop_cancel_timeout(nan_idle_period_timeout, nan, NULL);
+	if (max_idle_period)
+		eloop_register_timeout(1, 0, nan_idle_period_timeout,
+				       nan, NULL);
+	return 0;
+}
+
+
+bool nan_has_active_ndp(struct nan_data *nan)
+{
+	struct nan_peer *peer;
+
+	if (!nan)
+		return false;
+
+	dl_list_for_each(peer, &nan->peer_list, struct nan_peer, list) {
+		if (!dl_list_empty(&peer->ndps))
+			return true;
+	}
+
+	return false;
+}
+
+
+void nan_set_sched_update_pending(struct nan_data *nan, bool pending)
+{
+	if (!nan)
+		return;
+
+	wpa_printf(MSG_DEBUG, "NAN: Set sched_update_pending to %d", pending);
+	nan->sched_update_pending = pending;
+}
+
+
+void nan_local_sched_update(struct nan_data *nan, struct nan_schedule *sched)
+{
+	struct nan_peer *peer;
+
+	if (!nan || !sched)
+		return;
+
+	wpabuf_free(nan->sched.elems);
+	os_memcpy(&nan->sched, sched, sizeof(nan->sched));
+
+	dl_list_for_each(peer, &nan->peer_list, struct nan_peer, list) {
+		wpa_printf(MSG_DEBUG, "NAN: Updating schedule for peer " MACSTR,
+			   MAC2STR(peer->nmi_addr));
+
+		if (peer->ndl && peer->ndl->state == NAN_NDL_STATE_DONE)
+			nan_peer_update_schedule(nan, peer, sched);
+	}
+}
+
+
+int nan_get_status(struct nan_data *nan, char *buf, size_t buflen)
+{
+	char *pos, *end;
+	struct nan_peer *peer;
+	int ret;
+
+	if (!nan)
+		return -1;
+
+	pos = buf;
+	end = buf + buflen;
+
+	ret = os_snprintf(pos, end - pos,
+			  "nan_started=%d\n"
+			  "nmi=" MACSTR "\n"
+			  "cluster_id=" MACSTR "\n",
+			  nan->nan_started, MAC2STR(nan->cfg->nmi_addr),
+			  MAC2STR(nan->cluster_id));
+	if (os_snprintf_error(end - pos, ret))
+		return pos - buf;
+	pos += ret;
+
+	dl_list_for_each(peer, &nan->peer_list, struct nan_peer, list) {
+		struct nan_ndp *ndp;
+		unsigned int ndp_count = 0;
+
+		dl_list_for_each(ndp, &peer->ndps, struct nan_ndp, list)
+			ndp_count++;
+
+		ret = os_snprintf(pos, end - pos,
+				  "peer=" MACSTR " paired=%d ndp_count=%u\n",
+				  MAC2STR(peer->nmi_addr),
+				  !!(peer->pairing.flags &
+				     NAN_PAIRING_FLAG_PAIRED),
+				  ndp_count);
+		if (os_snprintf_error(end - pos, ret))
+			return pos - buf;
+		pos += ret;
+	}
+
+	return pos - buf;
+}
+
+
+int nan_peer_dump_ndps_to_buf(struct nan_data *nan, const u8 *addr,
+			      char *buf, size_t buflen)
+{
+	struct nan_peer *peer;
+	struct nan_ndp *ndp;
+	char *pos, *end;
+
+	if (!nan)
+		return -1;
+
+	peer = nan_get_peer(nan, addr);
+	if (!peer) {
+		wpa_printf(MSG_DEBUG, "NAN: Peer " MACSTR " not found",
+			   MAC2STR(addr));
+		return -1;
+	}
+
+	pos = buf;
+	end = buf + buflen;
+
+	dl_list_for_each(ndp, &peer->ndps, struct nan_ndp, list) {
+		int ret;
+
+		ret = os_snprintf(pos, end - pos,
+				  "ndp_id=%u initiator=%d "
+				  "init_ndi=" MACSTR " resp_ndi=" MACSTR
+				  " qos_min_slots=%u qos_max_latency=%u\n",
+				  ndp->ndp_id, ndp->initiator,
+				  MAC2STR(ndp->init_ndi),
+				  MAC2STR(ndp->resp_ndi),
+				  ndp->qos.min_slots, ndp->qos.max_latency);
+		if (os_snprintf_error(end - pos, ret))
+			return pos - buf;
+		pos += ret;
+	}
+
+	return pos - buf;
+}
+
+
+/**
+ * nan_terminate_ndi_ndps - Terminate all NDPs with a given NDI address
+ * @nan: NAN module context from nan_init()
+ * @ndi_addr: NDI address for which all NDPs should be terminated
+ *
+ * This function terminates all NDPs that have the given NDI address as either
+ * initiator or responder NDI.
+ */
+void nan_terminate_ndi_ndps(struct nan_data *nan, const u8 *ndi_addr)
+{
+	struct nan_peer *peer;
+
+	if (!nan)
+		return;
+
+	dl_list_for_each(peer, &nan->peer_list, struct nan_peer, list) {
+		/*
+		 * It is possible that an NDP setup in progress is not on the
+		 * NDI that is being removed. However, to simplify things, stop
+		 * the setup, so the other NDPs could be cleanly removed.
+		 */
+		nan_ndp_setup_stop(nan, peer);
+		nan_terminate_ndps_for_ndi(nan, peer, ndi_addr);
+	}
 }

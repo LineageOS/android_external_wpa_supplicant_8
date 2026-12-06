@@ -24,8 +24,8 @@ static bool valid_country_ch(char c)
 
 static void pr_device_free(struct pr_data *pr, struct pr_device *dev)
 {
-	wpabuf_free(dev->ranging_wrapper);
 #ifdef CONFIG_PASN
+	wpabuf_free(dev->ranging_wrapper);
 	if (dev->pasn) {
 		wpa_pasn_reset(dev->pasn);
 		pasn_data_deinit(dev->pasn);
@@ -149,6 +149,10 @@ void pr_deinit(struct pr_data *pr)
 	pr_deinit_dev_iks(pr);
 
 #ifdef CONFIG_PASN
+	os_free(pr->pr_pasn_params);
+	pr->pr_pasn_params = NULL;
+	pr->ranging_final_received = false;
+
 	pasn_initiator_pmksa_cache_deinit(pr->initiator_pmksa);
 	pasn_responder_pmksa_cache_deinit(pr->responder_pmksa);
 #endif /* CONFIG_PASN */
@@ -178,6 +182,8 @@ void pr_clear_dev_iks(struct pr_data *pr)
 	dl_list_for_each(dev, &pr->devices, struct pr_device, list) {
 		dev->password_valid = false;
 		os_memset(dev->password, 0, sizeof(dev->password));
+		dev->dik_valid = false;
+		os_memset(dev->dik, 0, DEVICE_IDENTITY_KEY_LEN);
 	}
 
 	pr_deinit_dev_iks(pr);
@@ -231,6 +237,44 @@ void pr_add_dev_ik(struct pr_data *pr, const u8 *dik, const char *password,
 	}
 
 	wpa_printf(MSG_DEBUG, "PR: New Device Identity added to list");
+}
+
+
+int pr_set_peer_credentials(struct pr_data *pr, const u8 *addr,
+			    const u8 *pmk, size_t pmk_len,
+			    const char *password)
+{
+	struct pr_device *dev;
+
+	if (!pr || !addr)
+		return -1;
+
+	dev = pr_get_device(pr, addr);
+	if (!dev) {
+		wpa_printf(MSG_DEBUG, "PR: set_peer_credentials: " MACSTR
+			   " not found", MAC2STR(addr));
+		return -1;
+	}
+
+	if (pmk && pmk_len) {
+		if (pmk_len > PMK_LEN_MAX)
+			return -1;
+		os_memcpy(dev->pmk, pmk, pmk_len);
+		dev->pmk_len = pmk_len;
+		dev->pmk_valid = true;
+		wpa_printf(MSG_DEBUG, "PR: PMK set for " MACSTR, MAC2STR(addr));
+	}
+
+	if (password) {
+		if (os_strlen(password) >= sizeof(dev->password))
+			return -1;
+		os_strlcpy(dev->password, password, sizeof(dev->password));
+		dev->password_valid = true;
+		wpa_printf(MSG_DEBUG, "PR: password set for " MACSTR,
+			   MAC2STR(addr));
+	}
+
+	return 0;
 }
 
 
@@ -345,12 +389,13 @@ static void pr_get_ntb_capabilities(struct pr_data *pr,
 		MAX_TX_STS_GT_80;
 
 	capab->ntb_hw_caps = ntb_hw_caps;
-	os_memcpy(&capab->channels, &pr->cfg->edca_channels,
+	os_memcpy(&capab->channels, &pr->cfg->ntb_channels,
 		  sizeof(struct pr_channels));
 }
 
 
-static int pr_derive_dira(struct pr_data *pr, struct pr_dira *dira)
+static int pr_derive_dira(struct pr_data *pr, const u8 *src_addr,
+			  struct pr_dira *dira)
 {
 	u8 nonce[DEVICE_IDENTITY_NONCE_LEN];
 	u8 tag[DEVICE_MAX_HASH_LEN];
@@ -379,7 +424,7 @@ static int pr_derive_dira(struct pr_data *pr, struct pr_dira *dira)
 	 *                                Nonce))
 	 */
 	os_memcpy(data, "DIR", DIR_STR_LEN);
-	os_memcpy(&data[DIR_STR_LEN], pr->cfg->dev_addr, ETH_ALEN);
+	os_memcpy(&data[DIR_STR_LEN], src_addr, ETH_ALEN);
 	os_memcpy(&data[DIR_STR_LEN + ETH_ALEN], nonce,
 		  DEVICE_IDENTITY_NONCE_LEN);
 
@@ -415,6 +460,10 @@ static int pr_validate_dira(struct pr_data *pr, struct pr_device *dev,
 	u8 tag[DEVICE_MAX_HASH_LEN];
 	const char *label = "DIR";
 	const u8 *dira_nonce, *dira_tag;
+
+	/* Reset DevIK state - set only if DIRA verification succeeds */
+	os_memset(dev->dik, 0, DEVICE_IDENTITY_KEY_LEN);
+	dev->dik_valid = false;
 
 	if (dira_len < 1 + DEVICE_IDENTITY_NONCE_LEN + DEVICE_IDENTITY_TAG_LEN)
 	{
@@ -467,6 +516,9 @@ static int pr_validate_dira(struct pr_data *pr, struct pr_device *dev,
 				dev->pmk_len = dev_ik->pmk_len;
 				dev->pmk_valid = true;
 			}
+			os_memcpy(dev->dik, dev_ik->dik,
+				  DEVICE_IDENTITY_KEY_LEN);
+			dev->dik_valid = true;
 			return 0;
 		}
 	}
@@ -555,6 +607,71 @@ static void pr_channels_intersect(const struct pr_channels *a,
 			}
 		}
 	}
+}
+
+
+static bool pr_is_channel_in_list(const struct pr_channels *chan,
+				  u8 op_class, u8 channel)
+{
+	size_t i, j;
+
+	for (i = 0; i < chan->op_classes; i++) {
+		if (chan->op_class[i].op_class != op_class)
+			continue;
+		for (j = 0; j < chan->op_class[i].channels; j++) {
+			if (chan->op_class[i].channel[j] == channel)
+				return true;
+		}
+	}
+	return false;
+}
+
+
+static bool pr_get_preferred_channel(int preferred_freq,
+				     const struct pr_channels *common_chan,
+				     u8 *op_class, u8 *op_channel)
+{
+	u8 base_op_class = 0, channel = 0;
+	enum hostapd_hw_mode hw_mode;
+	const struct oper_class_map *map;
+	u8 best_op_class = 0;
+	int best_bw = 0;
+	size_t i, j;
+
+	if (!preferred_freq || !common_chan || !op_class || !op_channel)
+		return false;
+
+	/* Resolve freq to a base channel number via the 20 MHz op_class */
+	hw_mode = ieee80211_freq_to_channel_ext(preferred_freq, 0, 0,
+						&base_op_class, &channel);
+	if (hw_mode == NUM_HOSTAPD_MODES)
+		return false;
+
+	/* Among all op_classes in common_chan that contain this channel,
+	 * pick the one with the highest bandwidth.
+	 */
+	for (i = 0; i < common_chan->op_classes; i++) {
+		for (j = 0; j < common_chan->op_class[i].channels; j++) {
+			if (common_chan->op_class[i].channel[j] != channel)
+				continue;
+			map = get_oper_class(NULL,
+					     common_chan->op_class[i].op_class);
+			if (!map || map->mode != hw_mode)
+				break;
+			if (oper_class_bw_to_int(map) > best_bw) {
+				best_bw = oper_class_bw_to_int(map);
+				best_op_class = common_chan->op_class[i].op_class;
+			}
+			break;
+		}
+	}
+
+	if (!best_op_class)
+		return false;
+
+	*op_class = best_op_class;
+	*op_channel = channel;
+	return true;
 }
 
 #endif /* CONFIG_PASN */
@@ -701,7 +818,7 @@ static void pr_buf_add_dira(struct wpabuf *buf, const struct pr_dira *dira)
 }
 
 
-struct wpabuf * pr_prepare_usd_elems(struct pr_data *pr)
+struct wpabuf * pr_prepare_usd_elems(struct pr_data *pr, const u8 *src_addr)
 {
 	u32 ie_type;
 	struct wpabuf *buf, *buf2;
@@ -729,7 +846,7 @@ struct wpabuf * pr_prepare_usd_elems(struct pr_data *pr)
 		pr_buf_add_ntb_capa_info(buf, &ntb_caps);
 	}
 
-	if (!pr_derive_dira(pr, &dira))
+	if (!pr_derive_dira(pr, src_addr, &dira))
 		pr_buf_add_dira(buf, &dira);
 
 	ie_type = (OUI_WFA << 8) | PR_OUI_TYPE;
@@ -947,7 +1064,7 @@ static int pr_process_channels(const u8 *channel_list, size_t channel_list_len,
 		/* Channel List */
 		if (channels > end - pos) {
 			wpa_printf(MSG_INFO,
-				   "PR: Invalid channel list channel %d, size: %ld",
+				   "PR: Invalid channel list channel %d, size: %td",
 				   channels, end - pos);
 			return -1;
 		}
@@ -956,11 +1073,14 @@ static int pr_process_channels(const u8 *channel_list, size_t channel_list_len,
 		os_memcpy(cl->channel, pos, cl->channels);
 		pos += channels;
 		ch->op_classes++;
+		if (ch->op_classes == PR_MAX_OP_CLASSES)
+			break;
 	}
 
-	if (ch->op_classes != op_class_count) {
+	if (ch->op_classes != op_class_count &&
+	    ch->op_classes < PR_MAX_OP_CLASSES) {
 		wpa_printf(MSG_INFO,
-			   "PR: Channel list count mismatch %lu != %d",
+			   "PR: Channel list count mismatch %zu != %d",
 			   ch->op_classes, op_class_count);
 		return -1;
 	}
@@ -1042,7 +1162,7 @@ static void pr_process_edca_capabilities(const u8 *caps, size_t caps_len,
 	pr_process_channels(pos, end - pos, &edca_caps->channels);
 
 	wpa_printf(MSG_DEBUG,
-		   "PR: EDCA ISTA support=%u, EDCA RSTA support=%u, op classes count=%lu, country=%c%c",
+		   "PR: EDCA ISTA support=%u, EDCA RSTA support=%u, op classes count=%zu, country=%c%c",
 		   edca_caps->ista_support, edca_caps->rsta_support,
 		   edca_caps->channels.op_classes,
 		   valid_country_ch(edca_caps->country[0]) ?
@@ -1084,7 +1204,7 @@ static void pr_process_ntb_capabilities(const u8 *caps, size_t caps_len,
 	pr_process_channels(pos, end - pos, &ntb_caps->channels);
 
 	wpa_printf(MSG_DEBUG,
-		   "PR: NTB ISTA support=%u, NTB RSTA support=%u, op classes count=%lu, secure HE-LTF=%u, country=%c%c",
+		   "PR: NTB ISTA support=%u, NTB RSTA support=%u, op classes count=%zu, secure HE-LTF=%u, country=%c%c",
 		   ntb_caps->ista_support, ntb_caps->rsta_support,
 		   ntb_caps->channels.op_classes,
 		   ntb_caps->secure_he_ltf,
@@ -1136,6 +1256,7 @@ void pr_process_usd_elems(struct pr_data *pr, const u8 *ies, u16 ies_len,
 
 	os_get_reltime(&dev->last_seen);
 	dev->listen_freq = freq;
+	dev->discovery_type = PR_DISCOVERY_TYPE_USD;
 
 	pr_process_ranging_capabilities(msg.pr_capability,
 					msg.pr_capability_len, &dev->pr_caps);
@@ -1154,7 +1275,41 @@ void pr_process_usd_elems(struct pr_data *pr, const u8 *ies, u16 ies_len,
 	if (msg.dira && msg.dira_len)
 		pr_validate_dira(pr, dev, msg.dira, msg.dira_len);
 
+	if (pr->cfg->device_found)
+		pr->cfg->device_found(pr->cfg->cb_ctx, dev);
+
 	pr_parse_free(&msg);
+}
+
+
+/**
+ * pr_ensure_oob_peer - Add a minimal OOB peer entry if not already present
+ */
+int pr_ensure_oob_peer(struct pr_data *pr, const u8 *addr, int freq)
+{
+	struct pr_device *dev;
+
+	if (!pr || !addr)
+		return -1;
+
+	dev = pr_get_device(pr, addr);
+	if (dev)
+		return 0;
+
+	dev = pr_create_device(pr, addr);
+	if (!dev) {
+		wpa_printf(MSG_INFO, "PR: Failed to create OOB peer " MACSTR,
+			   MAC2STR(addr));
+		return -1;
+	}
+
+	dev->discovery_type = PR_DISCOVERY_TYPE_OOB;
+	if (freq)
+		dev->listen_freq = freq;
+
+	wpa_printf(MSG_DEBUG, "PR: OOB peer " MACSTR " created at PASN_START",
+		   MAC2STR(addr));
+	return 0;
 }
 
 
@@ -1163,6 +1318,9 @@ void pr_process_usd_elems(struct pr_data *pr, const u8 *ies, u16 ies_len,
 static bool pr_eq_ranging_capa_params(const struct pr_device *dev,
 				     const struct pr_capabilities *caps)
 {
+	if (dev->discovery_type == PR_DISCOVERY_TYPE_OOB)
+		return true;
+
 	return dev->pr_caps.edca_support == caps->edca_support &&
 		dev->pr_caps.ntb_support == caps->ntb_support &&
 		dev->pr_caps.pasn_type == caps->pasn_type &&
@@ -1175,6 +1333,9 @@ static bool pr_eq_ranging_capa_params(const struct pr_device *dev,
 static bool pr_eq_edca_params(const struct pr_device *dev,
 			      const struct edca_capabilities *edca_caps)
 {
+	if (dev->discovery_type == PR_DISCOVERY_TYPE_OOB)
+		return true;
+
 	return dev->edca_caps.ista_support == edca_caps->ista_support &&
 		dev->edca_caps.rsta_support == edca_caps->rsta_support &&
 		dev->edca_caps.edca_hw_caps == edca_caps->edca_hw_caps &&
@@ -1185,6 +1346,9 @@ static bool pr_eq_edca_params(const struct pr_device *dev,
 static bool pr_eq_ntb_params(const struct pr_device *dev,
 			     const struct ntb_capabilities *ntb_caps)
 {
+	if (dev->discovery_type == PR_DISCOVERY_TYPE_OOB)
+		return true;
+
 	return dev->ntb_caps.ista_support == ntb_caps->ista_support &&
 		dev->ntb_caps.rsta_support == ntb_caps->rsta_support &&
 		dev->ntb_caps.ntb_hw_caps == ntb_caps->ntb_hw_caps &&
@@ -1254,7 +1418,7 @@ static void pr_process_op_mode(const u8 *caps, size_t caps_len,
 	pr_process_channels(pos, end - pos, &op_mode->channels);
 
 	wpa_printf(MSG_DEBUG,
-		   "PR: protocol type=%u, role type=%u, country=%c%c, channel size=%lu",
+		   "PR: protocol type=%u, role type=%u, country=%c%c, channel size=%zu",
 		   op_mode->protocol_type, op_mode->role,
 		   valid_country_ch(op_mode->country[0]) ?
 		   op_mode->country[0] : '_',
@@ -1264,11 +1428,29 @@ static void pr_process_op_mode(const u8 *caps, size_t caps_len,
 }
 
 
+/* pr_op_class_band_priority - Return band preference for channel selection
+ *
+ * Higher value means higher preference when bandwidth is equal:
+ *   0 = 2.4 GHz
+ *   1 = 5 GHz
+ *   2 = 6 GHz
+ */
+static int pr_op_class_band_priority(const struct oper_class_map *map)
+{
+	if (is_6ghz_op_class(map->op_class))
+		return 2;
+	if (map->mode == HOSTAPD_MODE_IEEE80211A)
+		return 1;
+	return 0;
+}
+
+
 static void pr_choose_best_channel(struct pr_channels *common_channel,
 				   u8 *op_class, u8 *op_channel)
 {
-	int bw;
+	int bw, band;
 	int max_bw = 0;
+	int max_band = -1;
 	const struct oper_class_map *map;
 	size_t i;
 
@@ -1287,10 +1469,12 @@ static void pr_choose_best_channel(struct pr_channels *common_channel,
 		if (!map)
 			continue;
 		bw = oper_class_bw_to_int(map);
-		if (bw > max_bw) {
+		band = pr_op_class_band_priority(map);
+		if (bw > max_bw || (bw == max_bw && band > max_band)) {
 			*op_class = common_channel->op_class[i].op_class;
 			*op_channel = common_channel->op_class[i].channel[0];
 			max_bw = bw;
+			max_band = band;
 		}
 	}
 
@@ -1310,6 +1494,7 @@ static u8 pr_pasn_get_best_op_mode(struct pr_data *pr, u8 peer_supp_roles,
 	int status = PR_NEGOTIATION_FAIL;
 	u8 op_class = 0, op_channel = 0;
 	bool own_ista_support = false, own_rsta_support = false;
+	bool preferred_found;
 
 	if (op_mode->protocol_type &
 	    (PR_NTB_SECURE_LTF_BASED_RANGING | PR_NTB_OPEN_BASED_RANGING)) {
@@ -1411,11 +1596,24 @@ static u8 pr_pasn_get_best_op_mode(struct pr_data *pr, u8 peer_supp_roles,
 	res_op_mode->protocol_type = ranging_type;
 	os_memcpy(res_op_mode->country, pr->cfg->country, 3);
 
-	if (res_op_mode->role == PR_RSTA_SUPPORT) {
+	preferred_found = pr->pr_pasn_params &&
+		pr->pr_pasn_params->preferred_freq &&
+		pr_get_preferred_channel(pr->pr_pasn_params->preferred_freq,
+					 &common_chan, &op_class, &op_channel);
+
+	if (!preferred_found && res_op_mode->role == PR_RSTA_SUPPORT) {
 		pr_copy_channels(&res_op_mode->channels, &common_chan,
 				 pr->cfg->support_6ghz);
 	} else {
-		pr_choose_best_channel(&common_chan, &op_class, &op_channel);
+		if (preferred_found) {
+			wpa_printf(MSG_DEBUG,
+				   "PR: Using preferred_freq %d: op_class=%u, channel=%u",
+				   pr->pr_pasn_params->preferred_freq,
+				   op_class, op_channel);
+		} else {
+			pr_choose_best_channel(&common_chan, &op_class,
+					       &op_channel);
+		}
 		if (!op_class || !op_channel) {
 			wpa_printf(MSG_DEBUG,
 				   "PR: Couldn't choose a common channel for ranging in ISTA role");
@@ -1431,7 +1629,7 @@ static u8 pr_pasn_get_best_op_mode(struct pr_data *pr, u8 peer_supp_roles,
 	}
 
 	wpa_printf(MSG_DEBUG,
-		   "PR PASN: Ranging Protocol=%u, Role=%u, country=%c%c, status=%d, op class size=%lu",
+		   "PR PASN: Ranging Protocol=%u, Role=%u, country=%c%c, status=%d, op class size=%zu",
 		   res_op_mode->protocol_type, res_op_mode->role,
 		   valid_country_ch(res_op_mode->country[0]) ?
 		   res_op_mode->country[0] : '_',
@@ -1515,7 +1713,16 @@ static u8 pr_pasn_get_final_op_mode(struct pr_data *pr, u8 supp_roles,
 		return PR_NEGOTIATION_FAIL;
 	}
 
-	pr_choose_best_channel(&common_chan, &op_class, &op_channel);
+	if (pr->pr_pasn_params && pr->pr_pasn_params->preferred_freq &&
+	    pr_get_preferred_channel(pr->pr_pasn_params->preferred_freq,
+				     &common_chan, &op_class, &op_channel)) {
+		wpa_printf(MSG_DEBUG,
+			   "PR: Using preferred_freq %d: op_class=%u, channel=%u",
+			   pr->pr_pasn_params->preferred_freq, op_class,
+			   op_channel);
+	} else {
+		pr_choose_best_channel(&common_chan, &op_class, &op_channel);
+	}
 	if (!op_class || !op_channel) {
 		wpa_printf(MSG_INFO,
 			   "PR: Couldn't choose a common channel for ranging");
@@ -1548,7 +1755,10 @@ static int pr_prepare_pasn_pr_elem(struct pr_data *pr, struct wpabuf *extra_ies,
 	struct operation_mode op_mode;
 	struct pr_channels op_channels;
 	u8 forced_op_class = 0, forced_op_channel = 0;
+	u8 pref_op_class = 0, pref_op_channel = 0;
 	enum hostapd_hw_mode hw_mode;
+	enum hostapd_hw_mode pref_hw_mode;
+	int pref_freq = 0;
 
 	buf = wpabuf_alloc(1000);
 	if (!buf)
@@ -1560,12 +1770,33 @@ static int pr_prepare_pasn_pr_elem(struct pr_data *pr, struct wpabuf *extra_ies,
 	if (ranging_type & PR_EDCA_BASED_RANGING) {
 		pr_get_edca_capabilities(pr, &edca_caps);
 		pr_buf_add_edca_capa_info(buf, &edca_caps);
-		pr_copy_channels(&op_channels, &edca_caps.channels, false);
+		pr_copy_channels(&op_channels, &edca_caps.channels,
+				 pr->cfg->support_6ghz);
 	} else if (ranging_type & PR_NTB_OPEN_BASED_RANGING ||
 		   ranging_type & PR_NTB_SECURE_LTF_BASED_RANGING) {
 		pr_get_ntb_capabilities(pr, &ntb_caps);
 		pr_buf_add_ntb_capa_info(buf, &ntb_caps);
-		pr_copy_channels(&op_channels, &ntb_caps.channels, false);
+		pr_copy_channels(&op_channels, &ntb_caps.channels,
+				 pr->cfg->support_6ghz);
+	} else {
+		wpa_printf(MSG_INFO, "PR: Unsupported ranging_type 0x%x",
+			   ranging_type);
+		wpabuf_free(buf);
+		return -1;
+	}
+
+	if (pr->pr_pasn_params && pr->pr_pasn_params->preferred_freq &&
+	    !forced_pr_freq) {
+		pref_freq = pr->pr_pasn_params->preferred_freq;
+		pref_hw_mode = ieee80211_freq_to_channel_ext(pref_freq, 0, 0,
+							     &pref_op_class,
+							     &pref_op_channel);
+		if (pref_hw_mode == NUM_HOSTAPD_MODES ||
+		    !pr_is_channel_in_list(&op_channels, pref_op_class,
+					   pref_op_channel))
+			wpa_printf(MSG_DEBUG,
+				   "PR: preferred_freq %d is not present in device channel list, ignoring",
+				   pref_freq);
 	}
 
 	os_memset(&op_mode, 0, sizeof(struct operation_mode));
@@ -1588,13 +1819,14 @@ static int pr_prepare_pasn_pr_elem(struct pr_data *pr, struct wpabuf *extra_ies,
 		op_mode.channels.op_class[0].channel[0] = forced_op_channel;
 		op_mode.channels.op_class[0].op_class = forced_op_class;
 	} else {
-		pr_copy_channels(&op_mode.channels, &op_channels, false);
+		pr_copy_channels(&op_mode.channels, &op_channels,
+				 pr->cfg->support_6ghz);
 	}
 
 	pr_buf_add_operation_mode(buf, &op_mode);
 
 	/* PR Device Identity Resolution attribute */
-	if (!pr_derive_dira(pr, &dira))
+	if (!pr_derive_dira(pr, pr->cfg->dev_addr, &dira))
 		pr_buf_add_dira(buf, &dira);
 
 	ie_type = (OUI_WFA << 8) | PR_OUI_TYPE;
@@ -1708,9 +1940,12 @@ static int pr_pasn_initialize(struct pr_data *pr, struct pr_device *dev,
 
 	/* As specified in Proximity Ranging Implementation Considerations for
 	 * P2P Operation D1.8, unauthenticated mode PASN with DH group 19
-	 * should be supported by all P2P proximity ranging devices. */
-	if (!(pr->cfg->pasn_type & BIT(0)) ||
-	    !(dev->pr_caps.pasn_type & BIT(0))) {
+	 * should be supported by all P2P proximity ranging devices. Skip
+	 * this check for OOB peers whose capabilities are not known.
+	 */
+	if (dev->discovery_type != PR_DISCOVERY_TYPE_OOB &&
+	    (!(pr->cfg->pasn_type & BIT(0)) ||
+	     !(dev->pr_caps.pasn_type & BIT(0)))) {
 		wpa_printf(MSG_DEBUG,
 			   "PR PASN: Unauthenticated DH group 19 NOT supported, PASN type of self 0x%x, peer 0x%x",
 			   pr->cfg->pasn_type, dev->pr_caps.pasn_type);
@@ -1719,8 +1954,10 @@ static int pr_pasn_initialize(struct pr_data *pr, struct pr_device *dev,
 
 	/* As specified in Proximity Ranging Implementation Considerations for
 	 * P2P Operation D1.8, EDCA based ranging is only supported with
-	 * unauthenticated mode PASN with DH group 19. */
-	if (((pr->cfg->pasn_type & 0xc) && (dev->pr_caps.pasn_type & 0xc)) &&
+	 * unauthenticated mode PASN with DH group 19. Also default to group 19
+	 * for OOB discovery where peer capabilities are not known in advance. */
+	if (dev->discovery_type != PR_DISCOVERY_TYPE_OOB &&
+	    ((pr->cfg->pasn_type & 0xc) && (dev->pr_caps.pasn_type & 0xc)) &&
 	    ranging_type != PR_EDCA_BASED_RANGING) {
 		pasn->group = 20;
 		pasn->cipher = WPA_CIPHER_GCMP_256;
@@ -1776,7 +2013,11 @@ static int pr_pasn_initialize(struct pr_data *pr, struct pr_device *dev,
 		pasn->akmp = WPA_KEY_MGMT_PASN;
 	}
 
-	pasn->rsn_pairwise = pasn->cipher;
+	if (dev->discovery_type == PR_DISCOVERY_TYPE_OOB &&
+	    dev->pasn_role == PR_ROLE_PASN_RESPONDER)
+		pasn->rsn_pairwise = WPA_CIPHER_CCMP | WPA_CIPHER_GCMP_256;
+	else
+		pasn->rsn_pairwise = pasn->cipher;
 	pasn->wpa_key_mgmt = pasn->akmp;
 
 	rsnxe = pr_pasn_generate_rsnxe(pr, pasn->akmp);
@@ -1918,7 +2159,8 @@ int pr_initiate_pasn_auth(struct pr_data *pr, const u8 *addr, int freq,
 		return -1;
 	}
 
-	if (pr_validate_pasn_request(pr, dev, auth_mode, ranging_role,
+	if (dev->discovery_type != PR_DISCOVERY_TYPE_OOB &&
+	    pr_validate_pasn_request(pr, dev, auth_mode, ranging_role,
 				     ranging_type) < 0) {
 		wpa_printf(MSG_INFO,
 			   "PR PASN: Invalid parameters to initiate authentication");
@@ -1967,8 +2209,15 @@ int pr_initiate_pasn_auth(struct pr_data *pr, const u8 *addr, int freq,
 				      pasn->group, pasn->freq, NULL, 0, NULL, 0,
 				      NULL);
 	}
-	if (ret)
+	if (ret) {
 		wpa_printf(MSG_INFO, "PR PASN: Failed to start PASN");
+	} else {
+		/* M1 sent successfully - notify that negotiation has started */
+		if (pr->cfg->negotiation_started)
+			pr->cfg->negotiation_started(pr->cfg->cb_ctx, addr,
+						     ranging_role,
+						     ranging_type);
+	}
 
 out:
 	wpabuf_free(extra_ies);
@@ -2001,28 +2250,35 @@ int pr_pasn_auth_tx_status(struct pr_data *pr, const u8 *data, size_t data_len,
 		   MAC2STR(mgmt->da), acked);
 
 	ret = wpa_pasn_auth_tx_status(pasn, data, data_len, acked);
+	/*
+	 * Authentication frame 1 was not acked; return to caller to schedule a
+	 * retransmission. Preserve pasn->frame for the retry.
+	 */
+	if (ret == 2)
+		return ret;
 	if (ret == 1 && acked && pr->cfg->pasn_result)
 		pr->cfg->pasn_result(pr->cfg->cb_ctx, dev->ranging_role,
 				     dev->protocol_type, dev->final_op_class,
 				     dev->final_op_channel, pr->cfg->country);
 
-	if (dev->protocol_type & PR_EDCA_BASED_RANGING) {
-		self_format_bw = pr->cfg->edca_format_and_bw;
-		peer_format_bw = dev->edca_caps.edca_hw_caps &
-			EDCA_FORMAT_AND_BW_MASK;
+	if (ret == 1 && acked && pr->cfg->get_ranging_params) {
+		if (dev->protocol_type & PR_EDCA_BASED_RANGING) {
+			self_format_bw = pr->cfg->edca_format_and_bw;
+			peer_format_bw = dev->edca_caps.edca_hw_caps &
+				EDCA_FORMAT_AND_BW_MASK;
+		} else if ((dev->protocol_type &
+			    PR_NTB_SECURE_LTF_BASED_RANGING) ||
+			   (dev->protocol_type & PR_NTB_OPEN_BASED_RANGING)) {
+			self_format_bw = pr->cfg->ntb_format_and_bw;
+			peer_format_bw = dev->ntb_caps.ntb_hw_caps &
+				NTB_FORMAT_AND_BW_MASK;
+		} else {
+			wpa_printf(MSG_INFO,
+				   "PR PASN: Invalid protocol type: %u",
+				   dev->protocol_type);
+			goto out;
+		}
 
-	} else if ((dev->protocol_type & PR_NTB_SECURE_LTF_BASED_RANGING) ||
-		   (dev->protocol_type & PR_NTB_OPEN_BASED_RANGING)) {
-		self_format_bw = pr->cfg->ntb_format_and_bw;
-		peer_format_bw = dev->ntb_caps.ntb_hw_caps &
-			NTB_FORMAT_AND_BW_MASK;
-	} else {
-		wpa_printf(MSG_INFO, "PR PASN: Invalid protocol type: %u",
-			   dev->protocol_type);
-		return -1;
-	}
-
-	if (ret == 1 && acked && pr->cfg->get_ranging_params)
 		pr->cfg->get_ranging_params(pr->cfg->cb_ctx, pr->cfg->dev_addr,
 					    dev->pr_device_addr,
 					    dev->ranging_role,
@@ -2031,10 +2287,31 @@ int pr_pasn_auth_tx_status(struct pr_data *pr, const u8 *data, size_t data_len,
 					    dev->final_op_channel,
 					    self_format_bw,
 					    peer_format_bw);
+		pr_flush(pr);
+	}
+
+out:
 	wpabuf_free(pasn->frame);
 	pasn->frame = NULL;
 
 	return ret;
+}
+
+
+int pr_pasn_auth_retransmit(struct pr_data *pr, const u8 *addr)
+{
+	struct pr_device *dev;
+	struct pasn_data *pasn;
+
+	dev = pr_get_device(pr, addr);
+	if (!dev || !dev->pasn || !dev->pasn->frame)
+		return -1;
+
+	pasn = dev->pasn;
+	wpa_printf(MSG_DEBUG, "PR PASN: retransmit Authentication frame 1 to "
+		   MACSTR, MAC2STR(addr));
+	return pasn->send_mgmt(pasn->cb_ctx, wpabuf_head(pasn->frame),
+			       wpabuf_len(pasn->frame), 0, pasn->freq, 1000);
 }
 
 
@@ -2115,6 +2392,10 @@ static int pr_process_pasn_ranging_wrapper(struct pr_data *pr,
 		goto end;
 	}
 
+	if (dev->discovery_type == PR_DISCOVERY_TYPE_OOB) {
+		dev->pr_caps = caps;
+	}
+
 	pr_get_ranging_capabilities(pr, &caps);
 
 	if ((op_mode.protocol_type & PR_EDCA_BASED_RANGING) &&
@@ -2139,6 +2420,10 @@ static int pr_process_pasn_ranging_wrapper(struct pr_data *pr,
 			goto end;
 		}
 
+		if (dev->discovery_type == PR_DISCOVERY_TYPE_OOB) {
+			dev->ntb_caps = ntb;
+		}
+
 		if (dev->ntb_caps.ista_support)
 			supp_ranging_role |= PR_ISTA_SUPPORT;
 		if (dev->ntb_caps.rsta_support)
@@ -2153,6 +2438,10 @@ static int pr_process_pasn_ranging_wrapper(struct pr_data *pr,
 			wpa_printf(MSG_INFO,
 				   "PR: EDCA capabilities not matching");
 			goto end;
+		}
+
+		if (dev->discovery_type == PR_DISCOVERY_TYPE_OOB) {
+			dev->edca_caps = edca;
 		}
 
 		if (dev->edca_caps.ista_support)
@@ -2378,10 +2667,20 @@ static int pr_pasn_handle_auth_1(struct pr_data *pr, struct pr_device *dev,
 		goto fail;
 	}
 
-	if (pr->cfg->set_keys)
-		pr->cfg->set_keys(pr->cfg->cb_ctx, pr->cfg->dev_addr,
-				  dev->pr_device_addr, dev->pasn->cipher,
-				  dev->pasn->akmp, &dev->pasn->ptk);
+	if (!(dev->protocol_type & PR_EDCA_BASED_RANGING) &&
+	    pr->cfg->set_keys &&
+	    pr->cfg->set_keys(pr->cfg->cb_ctx, pr->cfg->dev_addr,
+			      dev->pr_device_addr, dev->pasn->cipher,
+			      dev->pasn->akmp, &dev->pasn->ptk) < 0) {
+		wpa_printf(MSG_INFO, "PR PASN: Key configuration failed");
+		goto fail;
+	}
+
+	/* M1 received and M2 sent - notify that negotiation has started */
+	if (pr->cfg->negotiation_started)
+		pr->cfg->negotiation_started(pr->cfg->cb_ctx, mgmt->sa,
+					     dev->ranging_role,
+					     dev->protocol_type);
 	ret = 0;
 
 fail:
@@ -2421,10 +2720,14 @@ static int pr_pasn_handle_auth_2(struct pr_data *pr, struct pr_device *dev,
 		goto fail;
 	}
 
-	if (pr->cfg->set_keys)
-		pr->cfg->set_keys(pr->cfg->cb_ctx, pr->cfg->dev_addr,
-				  dev->pr_device_addr, dev->pasn->cipher,
-				  dev->pasn->akmp, &dev->pasn->ptk);
+	if (!(dev->protocol_type & PR_EDCA_BASED_RANGING) &&
+	    pr->cfg->set_keys &&
+	    pr->cfg->set_keys(pr->cfg->cb_ctx, pr->cfg->dev_addr,
+			      dev->pr_device_addr, dev->pasn->cipher,
+			      dev->pasn->akmp, &dev->pasn->ptk) < 0) {
+		wpa_printf(MSG_INFO, "PR PASN: Key configuration failed");
+		goto fail;
+	}
 	ret = 0;
 
 fail:
@@ -2490,6 +2793,7 @@ static int pr_pasn_handle_auth_3(struct pr_data *pr, struct pr_device *dev,
 					    dev->final_op_channel,
 					    self_format_bw,
 					    peer_format_bw);
+	pr_flush(pr);
 	return 0;
 
 fail:

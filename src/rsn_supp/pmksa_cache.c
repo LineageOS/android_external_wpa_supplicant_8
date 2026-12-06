@@ -17,7 +17,7 @@
 #include "wpa_supplicant_i.h"
 #include "notify.h"
 
-#if defined(IEEE8021X_EAPOL) && !defined(CONFIG_NO_WPA)
+#if !defined(CONFIG_NO_WPA)
 
 static const int pmksa_cache_max_entries = 32;
 
@@ -211,6 +211,30 @@ static void pmksa_cache_set_expiration(struct rsn_pmksa_cache *pmksa)
 
 
 /**
+ * pmksa_cache_derive_pmkid - Derive PMKID for a given PMK, AA, and SPA
+ * @entry: PMKSA cache entry supplying PMK/KCK and AKMP
+ * @aa: Authenticator address
+ * @spa: Supplicant address
+ * @pmkid: Buffer for the derived PMKID (PMKID_LEN bytes)
+ *
+ * Derives the PMKID using the appropriate method for the entry's AKMP.
+ */
+void pmksa_cache_derive_pmkid(const struct rsn_pmksa_cache_entry *entry,
+			      const u8 *aa, const u8 *spa, u8 *pmkid)
+{
+	if (entry->akmp == WPA_KEY_MGMT_IEEE8021X_SUITE_B_192)
+		rsn_pmkid_suite_b_192(entry->kck, entry->kck_len,
+				      aa, spa, pmkid);
+	else if (wpa_key_mgmt_suite_b(entry->akmp))
+		rsn_pmkid_suite_b(entry->kck, entry->kck_len,
+				  aa, spa, pmkid);
+	else
+		rsn_pmkid(entry->pmk, entry->pmk_len, aa, spa, pmkid,
+			  entry->akmp);
+}
+
+
+/**
  * pmksa_cache_add - Add a PMKSA cache entry
  * @pmksa: Pointer to PMKSA cache data from pmksa_cache_init()
  * @pmk: The new pairwise master key
@@ -223,6 +247,7 @@ static void pmksa_cache_set_expiration(struct rsn_pmksa_cache *pmksa)
  * @network_ctx: Network configuration context for this PMK
  * @akmp: WPA_KEY_MGMT_* used in key derivation
  * @cache_id: Pointer to FILS Cache Identifier or %NULL if not advertised
+ * @auth_alg: Authentication algorithm used for PMK derivation
  * Returns: Pointer to the added PMKSA cache entry or %NULL on error
  *
  * This function create a PMKSA entry for a new PMK and adds it to the PMKSA
@@ -234,7 +259,7 @@ struct rsn_pmksa_cache_entry *
 pmksa_cache_add(struct rsn_pmksa_cache *pmksa, const u8 *pmk, size_t pmk_len,
 		const u8 *pmkid, const u8 *kck, size_t kck_len,
 		const u8 *aa, const u8 *spa, void *network_ctx, int akmp,
-		const u8 *cache_id)
+		const u8 *cache_id, u16 auth_alg)
 {
 	struct rsn_pmksa_cache_entry *entry;
 	struct os_reltime now;
@@ -252,23 +277,14 @@ pmksa_cache_add(struct rsn_pmksa_cache *pmksa, const u8 *pmk, size_t pmk_len,
 		return NULL;
 	os_memcpy(entry->pmk, pmk, pmk_len);
 	entry->pmk_len = pmk_len;
-	if (pmkid) {
- 		os_memcpy(entry->pmkid, pmkid, PMKID_LEN);
-	} else if (akmp == WPA_KEY_MGMT_IEEE8021X_SUITE_B_192) {
-		if (kck && kck_len > 0) {
-			rsn_pmkid_suite_b_192(kck, kck_len, aa, spa, entry->pmkid);
-			os_memcpy(entry->kck, kck, kck_len);
-			entry->kck_len = kck_len;
-		}
-	} else if (wpa_key_mgmt_suite_b(akmp)) {
-		if (kck && kck_len > 0) {
-			rsn_pmkid_suite_b(kck, kck_len, aa, spa, entry->pmkid);
-			os_memcpy(entry->kck, kck, kck_len);
-			entry->kck_len = kck_len;
-		}
-	} else {
- 		rsn_pmkid(pmk, pmk_len, aa, spa, entry->pmkid, akmp);
-	}
+	if (kck_len > 0)
+		os_memcpy(entry->kck, kck, kck_len);
+	entry->kck_len = kck_len;
+	entry->akmp = akmp;
+	if (pmkid)
+		os_memcpy(entry->pmkid, pmkid, PMKID_LEN);
+	else
+		pmksa_cache_derive_pmkid(entry, aa, spa, entry->pmkid);
 	os_get_reltime(&now);
 	if (pmksa->sm) {
 		pmk_lifetime = pmksa->sm->dot11RSNAConfigPMKLifetime;
@@ -278,7 +294,7 @@ pmksa_cache_add(struct rsn_pmksa_cache *pmksa, const u8 *pmk, size_t pmk_len,
 	entry->expiration = now.sec + pmk_lifetime;
 	entry->reauth_time = now.sec +
 		pmk_lifetime * pmk_reauth_threshold / 100;
-	entry->akmp = akmp;
+	entry->auth_alg = auth_alg;
 	if (cache_id) {
 		entry->fils_cache_id_set = 1;
 		os_memcpy(entry->fils_cache_id, cache_id, FILS_CACHE_ID_LEN);
@@ -288,6 +304,49 @@ pmksa_cache_add(struct rsn_pmksa_cache *pmksa, const u8 *pmk, size_t pmk_len,
 	entry->network_ctx = network_ctx;
 
 	return pmksa_cache_add_entry(pmksa, entry);
+}
+
+
+/**
+ * pmksa_cache_add_to_driver - Add PMKSA entry to driver with remaining lifetime
+ * @pmksa: Pointer to PMKSA cache data
+ * @entry: PMKSA cache entry
+ *
+ * Calculate the remaining PMK lifetime and reauthentication threshold based
+ * on the entry's expiration and reauthentication times relative to the current
+ * time, and configure the PMKSA entry to the driver with the current values.
+ */
+static void pmksa_cache_add_to_driver(struct rsn_pmksa_cache *pmksa,
+				      struct rsn_pmksa_cache_entry *entry)
+{
+	struct os_reltime now;
+	u32 remaining_lifetime;
+	u8 remaining_reauth_threshold;
+
+	if (!pmksa->sm)
+		return;
+
+	os_get_reltime(&now);
+
+	 /* Do not configure entries that have expired or require immediate
+	  * reauthentication. */
+	if (entry->expiration - now.sec < 1 ||
+	    entry->reauth_time - now.sec < 1)
+		return;
+
+	remaining_lifetime = entry->expiration - now.sec;
+	remaining_reauth_threshold = ((entry->reauth_time - now.sec) * 100) /
+				      remaining_lifetime;
+
+	/* Do not configure entries that have already reached reauthentication
+	 * threshold. */
+	if (!remaining_reauth_threshold)
+		return;
+
+	wpa_sm_add_pmkid(pmksa->sm, entry->network_ctx, entry->aa, entry->pmkid,
+			 entry->fils_cache_id_set ? entry->fils_cache_id : NULL,
+			 entry->pmk, entry->pmk_len, remaining_lifetime,
+			 remaining_reauth_threshold, entry->akmp);
 }
 
 
@@ -334,7 +393,7 @@ pmksa_cache_add_entry(struct rsn_pmksa_cache *pmksa,
 			if (!pos->opportunistic)
 				pmksa_cache_flush(pmksa, entry->network_ctx,
 						  pos->pmk, pos->pmk_len,
-						  false);
+						  false, NULL);
 			pmksa_cache_free_entry(pmksa, pos, PMKSA_REPLACE);
 			break;
 		}
@@ -395,12 +454,7 @@ pmksa_cache_add_entry(struct rsn_pmksa_cache *pmksa,
 	if (pmksa->notify_cb)
 		pmksa->notify_cb(entry, pmksa->ctx);
 
-	wpa_sm_add_pmkid(pmksa->sm, entry->network_ctx, entry->aa, entry->pmkid,
-			 entry->fils_cache_id_set ? entry->fils_cache_id : NULL,
-			 entry->pmk, entry->pmk_len,
-			 pmksa->sm->dot11RSNAConfigPMKLifetime,
-			 pmksa->sm->dot11RSNAConfigPMKReauthThreshold,
-			 entry->akmp);
+	pmksa_cache_add_to_driver(pmksa, entry);
 
 	return entry;
 }
@@ -414,9 +468,11 @@ pmksa_cache_add_entry(struct rsn_pmksa_cache *pmksa,
  * @pmk_len: PMK length
  * @external_only: Flush only PMKSA cache entries configured by external
  * applications
+ * @addr: AA to match or %NULL to match all addresses
  */
 void pmksa_cache_flush(struct rsn_pmksa_cache *pmksa, void *network_ctx,
-		       const u8 *pmk, size_t pmk_len, bool external_only)
+		       const u8 *pmk, size_t pmk_len, bool external_only,
+		       const u8 *addr)
 {
 	struct rsn_pmksa_cache_entry *entry, *prev = NULL, *tmp;
 	int removed = 0;
@@ -502,7 +558,7 @@ struct rsn_pmksa_cache_entry * pmksa_cache_get(struct rsn_pmksa_cache *pmksa,
 }
 
 
-static struct rsn_pmksa_cache_entry *
+struct rsn_pmksa_cache_entry *
 pmksa_cache_clone_entry(struct rsn_pmksa_cache *pmksa,
 			const struct rsn_pmksa_cache_entry *old_entry,
 			const u8 *aa)
@@ -523,7 +579,8 @@ pmksa_cache_clone_entry(struct rsn_pmksa_cache *pmksa,
 				    aa, pmksa->sm->own_addr,
 				    old_entry->network_ctx, old_entry->akmp,
 				    old_entry->fils_cache_id_set ?
-				    old_entry->fils_cache_id : NULL);
+				    old_entry->fils_cache_id : NULL,
+				    old_entry->auth_alg);
 	if (new_entry == NULL)
 		return NULL;
 
@@ -829,33 +886,12 @@ pmksa_cache_init(void (*free_cb)(struct rsn_pmksa_cache_entry *entry,
 void pmksa_cache_reconfig(struct rsn_pmksa_cache *pmksa)
 {
 	struct rsn_pmksa_cache_entry *entry;
-	struct os_reltime now;
 
 	if (!pmksa || !pmksa->pmksa)
 		return;
 
-	os_get_reltime(&now);
-	for (entry = pmksa->pmksa; entry; entry = entry->next) {
-		u32 life_time;
-		u8 reauth_threshold;
-
-		if (entry->expiration - now.sec < 1 ||
-		    entry->reauth_time - now.sec < 1)
-			continue;
-
-		life_time = entry->expiration - now.sec;
-		reauth_threshold = (entry->reauth_time - now.sec) * 100 /
-			life_time;
-		if (!reauth_threshold)
-			continue;
-
-		wpa_sm_add_pmkid(pmksa->sm, entry->network_ctx, entry->aa,
-				 entry->pmkid,
-				 entry->fils_cache_id_set ?
-				 entry->fils_cache_id : NULL,
-				 entry->pmk, entry->pmk_len, life_time,
-				 reauth_threshold, entry->akmp);
-	}
+	for (entry = pmksa->pmksa; entry; entry = entry->next)
+		pmksa_cache_add_to_driver(pmksa, entry);
 }
 
 #else /* IEEE8021X_EAPOL */
@@ -918,7 +954,7 @@ struct rsn_pmksa_cache_entry *
 pmksa_cache_add(struct rsn_pmksa_cache *pmksa, const u8 *pmk, size_t pmk_len,
 		const u8 *pmkid, const u8 *kck, size_t kck_len,
 		const u8 *aa, const u8 *spa, void *network_ctx, int akmp,
-		const u8 *cache_id)
+		const u8 *cache_id, u16 auth_alg)
 {
 	return NULL;
 }
@@ -938,7 +974,8 @@ int pmksa_cache_set_current(struct wpa_sm *sm, const u8 *pmkid, const u8 *bssid,
 
 
 void pmksa_cache_flush(struct rsn_pmksa_cache *pmksa, void *network_ctx,
-		       const u8 *pmk, size_t pmk_len, bool external_only)
+		       const u8 *pmk, size_t pmk_len, bool external_only,
+		       const u8 *addr)
 {
 }
 

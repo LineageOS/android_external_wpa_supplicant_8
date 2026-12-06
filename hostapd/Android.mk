@@ -319,6 +319,12 @@ ifdef CONFIG_IEEE80211AC
 L_CFLAGS += -DCONFIG_IEEE80211AC
 endif
 
+ifdef CONFIG_IEEE80211BN
+CONFIG_IEEE80211BE=y
+L_CFLAGS += -DCONFIG_IEEE80211BN
+OBJS += src/ap/ieee802_11_uhr.c
+endif
+
 ifdef CONFIG_IEEE80211BE
 CONFIG_IEEE80211AX=y
 L_CFLAGS += -DCONFIG_IEEE80211BE
@@ -607,6 +613,21 @@ ifdef CONFIG_NAN_USD
 OBJS += src/common/nan_de.c
 OBJS += src/ap/nan_usd_ap.c
 L_CFLAGS += -DCONFIG_NAN_USD
+endif
+
+ifdef CONFIG_PMKSA_PRIVACY
+CONFIG_ENC_ASSOC=y
+L_CFLAGS += -DCONFIG_PMKSA_PRIVACY
+endif
+
+ifdef CONFIG_IEEE8021X_AUTH
+CONFIG_ENC_ASSOC=y
+L_CFLAGS += -DCONFIG_IEEE8021X_AUTH
+endif
+
+ifdef CONFIG_ENC_ASSOC
+CONFIG_PASN=y
+L_CFLAGS += -DCONFIG_ENC_ASSOC
 endif
 
 ifdef CONFIG_PASN
@@ -958,6 +979,9 @@ endif
 endif
 
 ifdef CONFIG_SAE
+ifdef CONFIG_IEEE80211BE
+NEED_SHA384=y
+endif
 ifdef NEED_SHA384
 # Need to add HMAC-SHA384 KDF as well, if SHA384 was enabled.
 NEED_HMAC_SHA384_KDF=y
@@ -1087,6 +1111,7 @@ OBJS += src/pasn/pasn_common.c
 OBJS += src/ap/ieee802_11.c
 OBJS += src/ap/hw_features.c
 OBJS += src/ap/dfs.c
+OBJS += src/ap/interference.c
 L_CFLAGS += -DNEED_AP_MLME
 endif
 OBJS += src/ap/ieee802_11_ht.c
@@ -1162,6 +1187,11 @@ L_CFLAGS += -DCONFIG_PROCESS_COORDINATION
 OBJS += src/common/proc_coord.c
 endif
 
+ifdef CONFIG_ROBUST_AV
+L_CFLAGS += -DCONFIG_ROBUST_AV
+OBJS += src/ap/robust_av.c
+endif
+
 OBJS_c = hostapd_cli.c
 OBJS_c += src/common/wpa_ctrl.c
 OBJS_c += src/utils/os_$(CONFIG_OS).c
@@ -1225,7 +1255,7 @@ LOCAL_STATIC_LIBRARIES += libnl_2
 endif
 endif
 ifeq ($(HOSTAPD_USE_AIDL), y)
-LOCAL_SHARED_LIBRARIES += android.hardware.wifi.hostapd-V3-ndk
+LOCAL_SHARED_LIBRARIES += android.hardware.wifi.hostapd-V4-ndk
 LOCAL_SHARED_LIBRARIES += android.hardware.wifi.common-V2-ndk
 LOCAL_SHARED_LIBRARIES += libbase libutils
 LOCAL_SHARED_LIBRARIES += libbinder_ndk
@@ -1280,7 +1310,7 @@ LOCAL_SRC_FILES := \
     aidl/aidl.cpp \
     aidl/hostapd.cpp
 LOCAL_SHARED_LIBRARIES := \
-    android.hardware.wifi.hostapd-V3-ndk \
+    android.hardware.wifi.hostapd-V4-ndk \
     android.hardware.wifi.common-V2-ndk \
     libbinder_ndk \
     libbase \

@@ -22,6 +22,8 @@ struct wpa_cred;
 struct rsn_pmksa_cache_entry;
 enum nan_de_reason;
 enum nan_service_protocol_type;
+struct nan_discovery_result;
+struct pr_device;
 
 int wpas_notify_supplicant_initialized(struct wpa_global *global);
 void wpas_notify_supplicant_deinitialized(struct wpa_global *global);
@@ -249,15 +251,7 @@ void wpas_notify_mlo_info_change_reason(struct wpa_supplicant *wpa_s,
 void wpas_notify_hs20_t_c_acceptance(struct wpa_supplicant *wpa_s,
 				     const char *url);
 void wpas_notify_nan_discovery_result(struct wpa_supplicant *wpa_s,
-				      enum nan_service_protocol_type
-				      srv_proto_type,
-				      int subscribe_id, int peer_publish_id,
-				      const u8 *peer_addr,
-				      bool fsd, bool fsd_gas,
-				      const u8 *ssi, size_t ssi_len,
-				      const u8 *pmkid_list, size_t pmkid_count,
-				      const u8 *cipher_suite_list,
-				      size_t cipher_suite_count,
+				      struct nan_discovery_result *res,
 				      const u8 *match_filter,
 				      size_t match_filter_len,
 				      bool pairing_setup,
@@ -265,7 +259,9 @@ void wpas_notify_nan_discovery_result(struct wpa_supplicant *wpa_s,
 				      bool pairing_verification,
 				      u16 pbm,
 				      const u8* nonce,
-				      const u8* tag);
+				      const u8* tag,
+				      int ranging_measurement_mm,
+				      int ranging_indication_type);
 void wpas_notify_nan_replied(struct wpa_supplicant *wpa_s,
 			     enum nan_service_protocol_type srv_proto_type,
 			     int publish_id, int peer_subscribe_id,
@@ -280,6 +276,8 @@ void wpas_notify_nan_publish_terminated(struct wpa_supplicant *wpa_s,
 void wpas_notify_nan_subscribe_terminated(struct wpa_supplicant *wpa_s,
 					  int subscribe_id,
 					  enum nan_de_reason reason);
+void wpas_notify_nan_transmit_req_status(struct wpa_supplicant *wpa_s,
+					 u32 cookie, bool acked);
 void wpas_notify_nan_nik_received(struct wpa_supplicant *wpa_s,
 				  const u8 *nik, size_t nik_len,
 				  int cipher_ver, int akmp,
@@ -290,13 +288,24 @@ void wpas_notify_nan_nik_received(struct wpa_supplicant *wpa_s,
 void wpas_notify_pr_pasn_result(struct wpa_supplicant *wpa_s, u8 role,
 				u8 protocol_type, u8 op_class, u8 op_channel,
 				const char *country);
+void wpas_notify_pr_negotiation_started(struct wpa_supplicant *wpa_s,
+					const u8 *peer_addr, u8 role,
+					u8 protocol_type);
 void wpas_notify_pr_ranging_params(struct wpa_supplicant *wpa_s,
 				   const u8 *dev_addr, const u8 *peer_addr,
 				   u8 role, u8 protocol, int freq, int channel,
 				   int bw, int format_bw);
+void wpas_notify_pr_measurement_result(
+	struct wpa_supplicant *wpa_s,
+	const struct peer_measurement_result *result);
+void wpas_notify_pr_ranging_complete(struct wpa_supplicant *wpa_s,
+				     u64 cookie);
+void wpas_notify_pr_device_found(struct wpa_supplicant *wpa_s,
+				 const struct pr_device *dev);
 void wpas_notify_nan_bootstrap_request(struct wpa_supplicant *wpa_s,
 				       const u8 *peer_addr, u16 pbm,
-				       int handle, u8 requestor_instance_id);
+				       int handle, u8 requestor_instance_id,
+				       const u8 *ssi, size_t ssi_len);
 void wpas_notify_nan_bootstrap_success(struct wpa_supplicant *wpa_s,
 				       const u8 *peer_addr, u16 pbm,
 				       int handle, u8 requestor_instance_id);
@@ -318,21 +327,29 @@ void wpas_notify_nan_ndp_counter_request(struct wpa_supplicant *wpa_s,
 					 const u8 *ssi, size_t ssi_len);
 void wpas_notify_nan_ndp_connected(struct wpa_supplicant *wpa_s,
 				   const u8 *peer_nmi, u32 ndp_id,
-				   const u8 *local_ndi,
-				   const u8 *peer_ndi,
-				   const u8 *ssi, size_t ssi_len);
+				   const u8 *local_ndi, const u8 *peer_ndi,
+				   const u8 *ssi, size_t ssi_len,
+				   const u8 *interface_id);
 void wpas_notify_nan_ndp_disconnected(struct wpa_supplicant *wpa_s,
 				      const u8 *peer_nmi, u32 ndp_id,
 				      const u8 *local_ndi,
 				      const u8 *peer_ndi,
 				      enum nan_reason reason,
-				      bool locally_generated);
+				      bool locally_generated,
+				      bool failure);
 void wpas_notify_nan_cluster_join(struct wpa_supplicant *wpa_s,
 				  const u8 *cluster_id, bool new_cluster);
+void wpas_notify_nan_schedule_changed(struct wpa_supplicant *wpa_s,
+				      const u8 *peer_nmi);
+void wpas_notify_nan_sched_update_done(struct wpa_supplicant *wpa_s,
+				       bool success);
 void wpas_notify_nan_pairing_status(struct wpa_supplicant *wpa_s,
-				    int peer_instance_id,
-				    const u8 *peer_addr, int akmp,
-				    int cipher, u8 status,
-				    const u8 *nd_pmk);
+				    const u8 *peer_addr, int akmp, int cipher,
+				    u16 status, const u8 *nd_pmk);
+void wpas_notify_nan_chan_evacuation(struct wpa_supplicant *wpa_s,
+				     u8 map_id, int freq);
+void wpas_notify_nan_stopped(struct wpa_supplicant *wpa_s);
+void wpas_notify_pr_ranging_terminated(struct wpa_supplicant *wpa_s,
+				       int reason);
 
 #endif /* NOTIFY_H */

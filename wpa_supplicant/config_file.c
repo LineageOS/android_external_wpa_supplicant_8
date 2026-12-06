@@ -11,9 +11,7 @@
  */
 
 #include "includes.h"
-#ifdef ANDROID
 #include <sys/stat.h>
-#endif /* ANDROID */
 
 #include "common.h"
 #include "config.h"
@@ -1019,6 +1017,7 @@ static void wpa_config_write_network(FILE *f, struct wpa_ssid *ssid,
 	INT(disable_he);
 #endif /* CONFIG_HE_OVERRIDES */
 	INT(disable_eht);
+	INT(disable_uhr);
 	INT(enable_4addr_mode);
 	INT(max_idle);
 	INT(ssid_protection);
@@ -1037,6 +1036,14 @@ static void wpa_config_write_network(FILE *f, struct wpa_ssid *ssid,
 		}
 	}
 #endif /* CONFIG_SAE */
+#ifdef CONFIG_PMKSA_PRIVACY
+	INT(pmksa_privacy);
+#endif /* CONFIG_PMKSA_PRIVACY */
+#ifdef CONFIG_IEEE8021X_AUTH
+	INT(eap_over_auth_frame);
+#endif /* CONFIG_IEEE8021X_AUTH */
+	INT_DEF(drop_unicast_ip_in_l2_multicast, 1);
+	INT_DEF(always_use_proxy_arp, 0);
 #undef STR
 #undef INT
 #undef INT_DEF
@@ -1455,6 +1462,9 @@ static void wpa_config_write_global(FILE *f, struct wpa_config *config)
 			config->p2p_chan_switch_req_enable);
 	if (config->p2p_reg_info)
 		fprintf(f, "p2p_reg_info=%d\n", config->p2p_reg_info);
+	if (config->p2p_assisted_dfs_chan_enable)
+		fprintf(f, "p2p_assisted_dfs_chan_enable=%d\n",
+			config->p2p_assisted_dfs_chan_enable);
 
 	if (WPA_GET_BE32(config->ip_addr_go))
 		fprintf(f, "ip_addr_go=%u.%u.%u.%u\n",
@@ -1781,9 +1791,9 @@ static void wpa_config_write_global(FILE *f, struct wpa_config *config)
 			config->wowlan_disconnect_on_deinit);
 	if (config->rsn_overriding)
 		fprintf(f, "rsn_overriding=%d\n", config->rsn_overriding);
-#ifdef CONFIG_TESTING_OPTIONS
 	if (config->mld_force_single_link)
 		fprintf(f, "mld_force_single_link=1\n");
+#ifdef CONFIG_TESTING_OPTIONS
 	if (config->mld_connect_band_pref != MLD_CONNECT_BAND_PREF_AUTO)
 		fprintf(f, "mld_connect_band_pref=%d\n",
 			config->mld_connect_band_pref);
@@ -1807,6 +1817,22 @@ static void wpa_config_write_global(FILE *f, struct wpa_config *config)
 		fprintf(f, "pr_pasn_type=%d\n", config->pr_pasn_type);
 	if (config->pr_preferred_role)
 		fprintf(f, "pr_preferred_role=%d\n", config->pr_preferred_role);
+	if (config->nan_ranging_supported != DEFAULT_NAN_RANGING_SUPPORTED)
+		fprintf(f, "nan_ranging_supported=%d\n",
+			config->nan_ranging_supported);
+
+#ifdef CONFIG_PASN
+	if (config->pasn_groups) {
+		int i;
+
+		fprintf(f, "pasn_groups=");
+		for (i = 0; config->pasn_groups[i] > 0; i++) {
+			fprintf(f, "%s%d", i > 0 ? " " : "",
+				config->pasn_groups[i]);
+		}
+		fprintf(f, "\n");
+	}
+#endif /* CONFIG_PASN */
 }
 
 static void wpa_config_write_identity(FILE *f, struct wpa_dev_ik *dev_ik)
@@ -1838,29 +1864,47 @@ int wpa_config_write(const char *name, struct wpa_config *config)
 #endif /* CONFIG_NO_CONFIG_BLOBS */
 	int ret = 0;
 	const char *orig_name = name;
-	int tmp_len;
+	size_t tmp_len, prefix_len, suffix_len;
 	char *tmp_name;
+	struct stat file_stat;
+	mode_t prev;
+	u8 suffix[8];
 
 	if (!name) {
 		wpa_printf(MSG_ERROR, "No configuration file for writing");
 		return -1;
 	}
 
-	tmp_len = os_strlen(name) + 5; /* allow space for .tmp suffix */
+	if (os_get_random(suffix, sizeof(suffix)) < 0)
+		return -1;
+
+	prefix_len = os_strlen(name) + 5;
+	suffix_len = 2 * sizeof(suffix);
+	tmp_len = prefix_len + suffix_len + 1;
 	tmp_name = os_malloc(tmp_len);
-	if (tmp_name) {
-		os_snprintf(tmp_name, tmp_len, "%s.tmp", name);
-		name = tmp_name;
-	}
+	if (!tmp_name)
+		return -1;
 
-	wpa_printf(MSG_DEBUG, "Writing configuration file '%s'", name);
+	os_snprintf(tmp_name, tmp_len, "%s.tmp-", name);
+	wpa_snprintf_hex(tmp_name + prefix_len, suffix_len + 1,
+			 suffix, sizeof(suffix));
+	name = tmp_name;
 
+	prev = umask(S_IRWXG | S_IRWXO);
 	f = fopen(name, "w");
+	umask(prev);
 	if (f == NULL) {
 		wpa_printf(MSG_DEBUG, "Failed to open '%s' for writing", name);
 		os_free(tmp_name);
 		return -1;
 	}
+
+	wpa_printf(MSG_DEBUG, "Writing configuration file '%s'", name);
+
+	if (stat(orig_name, &file_stat) == 0)
+		chmod(name,
+		      (file_stat.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO)) |
+		      S_IRUSR | S_IWUSR);
 
 	wpa_config_write_global(f, config);
 
@@ -1906,18 +1950,16 @@ int wpa_config_write(const char *name, struct wpa_config *config)
 
 	fclose(f);
 
-	if (tmp_name) {
-		int chmod_ret = 0;
-
 #ifdef ANDROID
-		chmod_ret = chmod(tmp_name,
-				  S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP);
+	if (!ret)
+		ret = chmod(tmp_name, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP);
 #endif /* ANDROID */
-		if (chmod_ret != 0 || rename(tmp_name, orig_name) != 0)
-			ret = -1;
+	if (!ret)
+		ret = rename(tmp_name, orig_name);
+	if (ret)
+		unlink(tmp_name);
 
-		os_free(tmp_name);
-	}
+	os_free(tmp_name);
 
 	wpa_printf(MSG_DEBUG, "Configuration file '%s' written %ssuccessfully",
 		   orig_name, ret ? "un" : "");

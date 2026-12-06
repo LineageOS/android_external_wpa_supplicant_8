@@ -9,10 +9,18 @@
 #ifndef WPA_SUPPLICANT_AIDL_AIDL_H
 #define WPA_SUPPLICANT_AIDL_AIDL_H
 
-#ifdef _cplusplus
+#ifdef __cplusplus
 extern "C"
 {
-#endif  // _cplusplus
+#endif  // __cplusplus
+
+enum wpas_continuous_ranging_status_code {
+	WPAS_CONTINUOUS_RANGING_STATUS_UNKNOWN = 0,
+	WPAS_CONTINUOUS_RANGING_STATUS_PR_RANGE_NEGOTIATION_STARTED = 1,
+	WPAS_CONTINUOUS_RANGING_STATUS_PR_RANGE_NEGOTIATION_SUCCEEDED = 2,
+	WPAS_CONTINUOUS_RANGING_STATUS_PR_STARTED_RANGE_REQUESTS_ISTA_ROLE = 3,
+	WPAS_CONTINUOUS_RANGING_STATUS_PR_STARTED_RANGE_REQUESTS_RSTA_ROLE = 4,
+};
 
 	/**
 	 * This is the aidl RPC interface entry point to the wpa_supplicant
@@ -24,6 +32,7 @@ extern "C"
 	struct wpa_global;
 
 	struct wpas_aidl_priv *wpas_aidl_init(struct wpa_global *global);
+	struct wpas_aidl_priv *wpas_aidl_init_fuzzer(struct wpa_global *global);
 	void wpas_aidl_deinit(struct wpas_aidl_priv *priv);
 
 #ifdef CONFIG_CTRL_IFACE_AIDL
@@ -172,7 +181,9 @@ extern "C"
 		size_t ssi_len, const u8* match_filter,
 		size_t match_filter_len, bool pairing_setup,
 		bool pairing_cache, bool pairing_verification,
-		u16 pbm, const u8* nonce, const u8* tag);
+		u16 pbm, const u8* nonce, const u8* tag,
+		int ranging_measurement_mm, int ranging_indication_type,
+		bool peer_ranging_req);
 	void wpas_aidl_notify_nan_publish_replied(
 		struct wpa_supplicant* wpa_s,
 		enum nan_service_protocol_type srv_proto_type, int publish_id,
@@ -187,6 +198,8 @@ extern "C"
 	void wpas_aidl_notify_nan_subscribe_terminated(
 		struct wpa_supplicant* wpa_s, int subscribe_id,
 		enum nan_de_reason reason);
+	void wpas_aidl_notify_nan_transmit_status(struct wpa_supplicant *wpa_s,
+		u32 cookie, bool ack);
 	void wpas_aidl_notify_nan_cluster_event(
 		struct wpa_supplicant* wpa_s, u8 event_type, const u8* peer_addr);
 	void wpas_aidl_notify_nan_match_expired(
@@ -194,7 +207,8 @@ extern "C"
 		int peer_publish_id);
 	void wpas_aidl_notify_nan_bootstrap_request(
 		struct wpa_supplicant* wpa_s, const u8* peer_nmi_addr,
-		u8 bootstrap_method, u8 discovery_session_id, int peer_id, int bootstrapping_id);
+		u16 bootstrap_method, u8 discovery_session_id, int peer_id, int bootstrapping_id,
+		const u8* ssi, size_t ssi_len);
 	void wpas_aidl_notify_nan_bootstrap_confirmed(
 		struct wpa_supplicant* wpa_s, u8 handle, u8 bootstrapping_instance_id,
 		const u8* peer_nmi_addr, u8 bootstrap_method,
@@ -211,14 +225,26 @@ extern "C"
 		int cipher_ver, int akmp, const u8 *npk, size_t npk_len,
 		int nik_lifetime, int identity_id, int cipher,
 		int discovery_session_id, int pairing_id);
+	struct nan_peer_schedule;
+	struct nan_peer_potential_avail;
 	void wpas_aidl_notify_nan_ndp_request(
 		struct wpa_supplicant* wpa_s, u8 ndp_id, const u8* peer_nmi_addr,
-		const u8* init_ndi_addr, u8 discovery_session_id, u8 csid, const u8* app_info,
-		size_t app_info_len);
+		const u8* init_ndi_addr, u8 discovery_session_id, u8 csid,
+		const u8* app_info, size_t app_info_len);
 	void wpas_aidl_notify_nan_ndp_confirmed(
-		struct wpa_supplicant* wpa_s, u8 ndp_id, const u8* peer_ndi_addr,
-		bool is_success, u8 reason, const u8* app_info, size_t app_info_len);
-	void wpas_aidl_notify_nan_ndp_terminated(struct wpa_supplicant* wpa_s, u8 ndp_id);
+		struct wpa_supplicant* wpa_s, u8 ndp_id, const u8* peer_nmi,
+		const u8* peer_ndi_addr, bool is_success, u8 reason,
+		const u8* app_info, size_t app_info_len);
+	void wpas_aidl_notify_nan_ndp_terminated(
+		struct wpa_supplicant* wpa_s, u8 ndp_id);
+	void wpas_aidl_notify_nan_schedule_changed(
+		struct wpa_supplicant* wpa_s, const u8* peer_nmi);
+	void wpas_aidl_notify_rtt_continuous_ranging_result(
+		struct wpa_supplicant* wpa_s, const void *data);
+	void wpas_aidl_notify_rtt_continuous_ranging_status(
+		struct wpa_supplicant* wpas_s, enum wpas_continuous_ranging_status_code status);
+	void wpas_aidl_notify_rtt_continuous_ranging_terminated(
+		struct wpa_supplicant* wpa_s, u32 reason);
 	// TODO(b/460750167): Add NAN NDP Schedule Update Event notification
 	// TODO(b/460750167): Add NAN Pairing Event notification
 #else   // CONFIG_CTRL_IFACE_AIDL
@@ -436,7 +462,9 @@ static void wpas_aidl_notify_nan_service_discovered(
     int subscribe_id, int peer_publish_id, const u8* peer_addr, bool fsd,
     const u8* ssi, size_t ssi_len, const u8* match_filter,
     size_t match_filter_len, bool pairing_setup, bool pairing_cache,
-    bool pairing_verification, u16 pbm, const u8* nonce, const u8* tag) {}
+    bool pairing_verification, u16 pbm, const u8* nonce, const u8* tag,
+    int ranging_measurement_mm, int ranging_indication_type,
+    bool peer_ranging_req) {}
 static void wpas_aidl_notify_nan_publish_replied(
     struct wpa_supplicant* wpa_s, enum nan_service_protocol_type srv_proto_type,
     int publish_id, int peer_subscribe_id, const u8* peer_addr, const u8* ssi,
@@ -448,13 +476,16 @@ static void wpas_aidl_notify_nan_publish_terminated(
     struct wpa_supplicant* wpa_s, int subscribe_id, enum nan_de_reason reason) {}
 static void wpas_aidl_notify_nan_subscribe_terminated(
     struct wpa_supplicant* wpa_s, int subscribe_id, enum nan_de_reason reason) {}
+static void wpas_aidl_notify_nan_transmit_status(struct wpa_supplicant *wpa_s,
+		u32 cookie, bool ack) {}
 static void wpas_aidl_notify_nan_cluster_event(
     struct wpa_supplicant* wpa_s, u8 event_type, const u8* peer_addr) {}
 static void wpas_aidl_notify_nan_match_expired(
     struct wpa_supplicant* wpa_s, int subscribe_id, int peer_publish_id) {}
 static void wpas_aidl_notify_nan_bootstrap_request(
 		struct wpa_supplicant* wpa_s, const u8* peer_nmi_addr,
-		u8 bootstrap_method, u8 discovery_session_id, int peer_id, int bootstrapping_id) {}
+		u16 bootstrap_method, u8 discovery_session_id, int peer_id, int bootstrapping_id,
+		const u8* ssi, size_t ssi_len) {}
 static void wpas_aidl_notify_nan_bootstrap_confirmed(
 		struct wpa_supplicant* wpa_s, u8 handle, u8 bootstrapping_instance_id,
 		const u8* peer_nmi_addr, u8 bootstrap_method,
@@ -476,13 +507,26 @@ static void wpas_aidl_notify_nan_ndp_request(
 		const u8* init_ndi_addr, u8 discovery_session_id, u8 csid, const u8* app_info,
 		size_t app_info_len) {}
 static void wpas_aidl_notify_nan_ndp_confirmed(
-		struct wpa_supplicant* wpa_s, u8 ndp_id, const u8* peer_ndi_addr,
-		bool is_success, u8 reason, const u8* app_info, size_t app_info_len) {}
+		struct wpa_supplicant* wpa_s, u8 ndp_id, const u8* peer_nmi,
+    const u8* peer_ndi_addr, bool is_success, u8 reason, const u8* app_info,
+    size_t app_info_len)
+{
+}
 static void wpas_aidl_notify_nan_ndp_terminated(struct wpa_supplicant* wpa_s, u8 ndp_id) {}
+static void wpas_aidl_notify_nan_schedule_changed(
+		struct wpa_supplicant* wpa_s, const u8* peer_nmi)
+{
+}
+static void wpas_aidl_notify_rtt_continuous_ranging_result(
+	struct wpa_supplicant* wpa_s, const void *data) {}
+static void wpas_aidl_notify_rtt_continuous_ranging_status(
+	struct wpa_supplicant* wpa_s, enum wpas_continuous_ranging_status_code status) {}
+static void wpas_aidl_notify_rtt_continuous_ranging_terminated(
+		struct wpa_supplicant* wpa_s, u32 reason) {}
 #endif  // CONFIG_CTRL_IFACE_AIDL
 
-#ifdef _cplusplus
+#ifdef __cplusplus
 }
-#endif  // _cplusplus
+#endif  // __cplusplus
 
 #endif  // WPA_SUPPLICANT_AIDL_AIDL_H

@@ -31,7 +31,7 @@ cc_test {
         "unittests.cpp",
     ],
     shared_libs: [
-        "android.hardware.wifi.hostapd-V3-ndk",
+        "android.hardware.wifi.hostapd-V4-ndk",
         "libbinder_ndk",
         "libbase",
         "libutils",

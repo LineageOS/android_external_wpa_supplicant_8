@@ -46,6 +46,7 @@ filegroup {
 // Start of cuttlefish section
 cc_library_headers {
     name: "wpa_supplicant_headers",
+    ota_recovery_ramdisk_available: true,
     export_include_dirs: [
         ".",
         "src",
@@ -100,7 +101,7 @@ cc_defaults {
     defaults: ["wpa_supplicant_cflags_defaults"],
     srcs: [":wpa_supplicant_srcs"],
     shared_libs: [
-        "android.hardware.wifi.supplicant-V5-ndk",
+        "android.hardware.wifi.supplicant-V6-ndk",
         "android.system.keystore2-V1-ndk",
         "libbase",
         "libbinder_ndk",
@@ -170,6 +171,7 @@ cc_defaults {
         "-DCONFIG_OWE",
         "-DCONFIG_P2P",
         "-DCONFIG_PASN",
+        "-DCONFIG_PR",
         "-DCONFIG_SAE",
         "-DCONFIG_SAE_PK",
         "-DCONFIG_SHA256",
@@ -294,6 +296,7 @@ filegroup {
         "p2p_supplicant.c",
         "p2p_supplicant_sd.c",
         "pasn_supplicant.c",
+        "pr_supplicant.c",
         "robust_av.c",
         "rrm.c",
         "scan.c",
@@ -324,6 +327,7 @@ filegroup {
         "src/ap/ieee802_11_shared.c",
         "src/ap/ieee802_11_vht.c",
         "src/ap/ieee802_1x.c",
+        "src/ap/interference.c",
         "src/ap/mbo_ap.c",
         "src/ap/nan_usd_ap.c",
         "src/ap/neighbor_db.c",
@@ -352,6 +356,7 @@ filegroup {
         "src/common/hw_features_common.c",
         "src/common/ieee802_11_common.c",
         "src/common/nan_de.c",
+        "src/common/proximity_ranging.c",
         "src/common/sae.c",
         "src/common/sae_pk.c",
         "src/common/wpa_common.c",
@@ -380,6 +385,8 @@ filegroup {
         "src/drivers/driver_nl80211.c",
         "src/drivers/driver_nl80211_brcm.c",
         "src/drivers/driver_nl80211_intel.c",
+        "src/drivers/driver_nl80211_qca.c",
+        "src/drivers/driver_nl80211_unisoc.c",
         "src/drivers/driver_nl80211_capa.c",
         "src/drivers/driver_nl80211_event.c",
         "src/drivers/driver_nl80211_monitor.c",
@@ -425,6 +432,7 @@ filegroup {
         "src/nan/nan_pairing.c",
         "src/nan/nan_sec.c",
         "src/nan/nan_util.c",
+        "src/nan/nan_ranging.c",
         "src/p2p/p2p_build.c",
         "src/p2p/p2p.c",
         "src/p2p/p2p_dev_disc.c",
@@ -521,6 +529,7 @@ cc_library_headers {
         "wpa_client_include/libwpa_client",
     ],
     soc_specific: true,
+    ota_recovery_ramdisk_available: true,
 }
 
 cc_library {
@@ -732,6 +741,8 @@ cc_defaults {
         "src/drivers/driver_nl80211_android.c",
         "src/drivers/driver_nl80211_brcm.c",
         "src/drivers/driver_nl80211_intel.c",
+        "src/drivers/driver_nl80211_qca.c",
+        "src/drivers/driver_nl80211_unisoc.c",
         "src/drivers/driver_nl80211_capa.c",
         "src/drivers/driver_nl80211_event.c",
         "src/drivers/driver_nl80211_monitor.c",
@@ -753,6 +764,7 @@ cc_defaults {
         "bcmdhd": ["-DCONFIG_DRIVER_NL80211_BRCM"],
         "synadhd": ["-DCONFIG_DRIVER_NL80211_SYNA"],
         "qcwcn": ["-DCONFIG_DRIVER_NL80211_QCA"],
+        "unisoc": ["-DCONFIG_DRIVER_NL80211_UNISOC"],
         default: ["-DCONFIG_DRIVER_NL80211_QCA"],
     }) + select(soong_config_variable("wpa_supplicant_8", "board_wlan_bcmdhd_sae"), {
         true: ["-DCONFIG_BRCM_SAE"],
@@ -837,6 +849,7 @@ wpa_supplicant_cc_defaults_type {
         "-DCONFIG_OWE",
         "-DCONFIG_PASN",
         "-DCONFIG_P2P",
+        "-DCONFIG_PR",
         "-DCONFIG_PTKSA_CACHE",
         "-DCONFIG_SAE",
         "-DCONFIG_SAE_PK",
@@ -982,6 +995,7 @@ wpa_supplicant_cc_defaults_type {
         "-DCONFIG_OWE",
         "-DCONFIG_P2P",
         "-DCONFIG_PASN",
+        "-DCONFIG_PR",
         "-DCONFIG_PTKSA_CACHE",
         "-DCONFIG_SAE",
         "-DCONFIG_SAE_PK",
@@ -1029,6 +1043,7 @@ wpa_supplicant_cc_defaults_type {
         "-DCONFIG_DRIVER_NL80211_QCA",
         "-DCONFIG_DRIVER_NL80211_BRCM",
         "-DCONFIG_DRIVER_NL80211_SYNA",
+        "-DCONFIG_DRIVER_NL80211_UNISOC",
         "-Wall",
         "-Werror",
         "-Wno-error=sometimes-uninitialized",
@@ -1065,9 +1080,10 @@ cc_defaults {
         "notify.c",
         "offchannel.c",
         "op_classes.c",
-        "pasn_supplicant.c",
         "p2p_supplicant.c",
         "p2p_supplicant_sd.c",
+        "pasn_supplicant.c",
+        "pr_supplicant.c",
         "robust_av.c",
         "rrm.c",
         "scan.c",
@@ -1105,6 +1121,7 @@ cc_defaults {
         "src/ap/ieee802_11_shared.c",
         "src/ap/ieee802_11_vht.c",
         "src/ap/ieee802_1x.c",
+        "src/ap/interference.c",
         "src/ap/mbo_ap.c",
         "src/ap/nan_usd_ap.c",
         "src/ap/neighbor_db.c",
@@ -1133,6 +1150,7 @@ cc_defaults {
         "src/common/hw_features_common.c",
         "src/common/ieee802_11_common.c",
         "src/common/nan_de.c",
+        "src/common/proximity_ranging.c",
         "src/common/ptksa_cache.c",
         "src/common/sae.c",
         "src/common/sae_pk.c",
@@ -1159,6 +1177,8 @@ cc_defaults {
         "src/drivers/driver_nl80211_android.c",
         "src/drivers/driver_nl80211_brcm.c",
         "src/drivers/driver_nl80211_intel.c",
+        "src/drivers/driver_nl80211_qca.c",
+        "src/drivers/driver_nl80211_unisoc.c",
         "src/drivers/driver_nl80211_capa.c",
         "src/drivers/driver_nl80211_event.c",
         "src/drivers/driver_nl80211_monitor.c",
@@ -1204,6 +1224,7 @@ cc_defaults {
         "src/nan/nan_pairing.c",
         "src/nan/nan_sec.c",
         "src/nan/nan_util.c",
+        "src/nan/nan_ranging.c",
         "src/pasn/pasn_initiator.c",
         "src/pasn/pasn_responder.c",
         "src/pasn/pasn_common.c",
@@ -1293,10 +1314,10 @@ cc_defaults {
         "notify.c",
         "offchannel.c",
         "op_classes.c",
-        "pasn_supplicant.c",
         "p2p_supplicant.c",
         "p2p_supplicant_sd.c",
         "pasn_supplicant.c",
+        "pr_supplicant.c",
         "robust_av.c",
         "rrm.c",
         "scan.c",
@@ -1329,6 +1350,7 @@ cc_defaults {
         "src/ap/ieee802_11_shared.c",
         "src/ap/ieee802_11_vht.c",
         "src/ap/ieee802_1x.c",
+        "src/ap/interference.c",
         "src/ap/mbo_ap.c",
         "src/ap/nan_usd_ap.c",
         "src/ap/neighbor_db.c",
@@ -1357,6 +1379,7 @@ cc_defaults {
         "src/common/hw_features_common.c",
         "src/common/ieee802_11_common.c",
         "src/common/nan_de.c",
+        "src/common/proximity_ranging.c",
         "src/common/ptksa_cache.c",
         "src/common/sae.c",
         "src/common/sae_pk.c",
@@ -1383,6 +1406,8 @@ cc_defaults {
         "src/drivers/driver_nl80211_android.c",
         "src/drivers/driver_nl80211_brcm.c",
         "src/drivers/driver_nl80211_intel.c",
+        "src/drivers/driver_nl80211_qca.c",
+        "src/drivers/driver_nl80211_unisoc.c",
         "src/drivers/driver_nl80211_capa.c",
         "src/drivers/driver_nl80211_event.c",
         "src/drivers/driver_nl80211_monitor.c",
@@ -1428,6 +1453,7 @@ cc_defaults {
         "src/nan/nan_pairing.c",
         "src/nan/nan_sec.c",
         "src/nan/nan_util.c",
+        "src/nan/nan_ranging.c",
         "src/pasn/pasn_initiator.c",
         "src/pasn/pasn_responder.c",
         "src/pasn/pasn_common.c",
@@ -1441,9 +1467,6 @@ cc_defaults {
         "src/p2p/p2p_pd.c",
         "src/p2p/p2p_sd.c",
         "src/p2p/p2p_utils.c",
-        "src/pasn/pasn_initiator.c",
-        "src/pasn/pasn_responder.c",
-        "src/pasn/pasn_common.c",
         "src/rsn_supp/pmksa_cache.c",
         "src/rsn_supp/preauth.c",
         "src/rsn_supp/tdls.c",
@@ -1571,7 +1594,7 @@ wpa_supplicant_cc_binary {
         "libssl",
     ] + [
         // wpa_supplicant only
-        "android.hardware.wifi.supplicant-V5-ndk",
+        "android.hardware.wifi.supplicant-V6-ndk",
         "android.system.keystore2-V1-ndk",
         "libbase",
         "libbinder_ndk",
@@ -1597,6 +1620,13 @@ wpa_supplicant_cc_binary {
 
 wpa_supplicant_cc_binary {
     name: "wpa_supplicant_mainline",
+    optimize_for_size: true,
+    lto: {
+        thin: true,
+    },
+    ldflags: [
+        "-Wl,--icf=safe",
+    ],
     static_libs: [
         "libkeystore-engine",
         "libwpa_aidl_mainline",
@@ -1611,7 +1641,7 @@ wpa_supplicant_cc_binary {
         "libssl",
     ] + [
         // wpa_supplicant only
-        "android.hardware.wifi.supplicant-V5-ndk",
+        "android.hardware.wifi.supplicant-V6-ndk",
         "android.system.wifi.mainline_supplicant-ndk",
         "libbase",
         "libbinder_ndk",
@@ -1684,6 +1714,7 @@ wpa_supplicant_cc_binary {
 
 cc_library_shared {
     name: "libwpa_client",
+    ota_recovery_ramdisk_available: true,
     proprietary: true,
     srcs: [
         "src/common/wpa_ctrl.c",
@@ -1698,6 +1729,13 @@ cc_library_shared {
         "wpa_supplicant_cflags_default",
         "wpa_supplicant_includes_default",
     ],
+    target: {
+        ota_recovery_ramdisk: {
+            cflags: [
+                "-DCONFIG_CTRL_IFACE_UNIX",
+            ],
+        },
+    },
 }
 
 cc_fuzz {
@@ -1708,6 +1746,7 @@ cc_fuzz {
     ],
     defaults: [
         "fuzzer_disable_leaks",
+        "keystore2_use_latest_aidl_ndk_shared",
         "service_fuzzer_defaults",
         "wpa_supplicant_includes_default",
         "wpa_supplicant_mainline_cflags_default",
@@ -1715,6 +1754,7 @@ cc_fuzz {
         "wpa_supplicant_usd_defaults",
     ],
     shared_libs: [
+        "android.hardware.wifi.supplicant-V6-ndk",
         "android.system.wifi.mainline_supplicant-ndk",
         "libbase",
         "libbinder_ndk",
@@ -1724,6 +1764,11 @@ cc_fuzz {
         "liblog",
         "libnl",
         "libssl",
+        "libutils",
+    ],
+    static_libs: [
+        "libkeystore-engine",
+        "libwpa_aidl_mainline_fuzzer",
     ],
     cflags: [
         "-DSUPPLICANT_SERVICE_FUZZER",
@@ -1762,9 +1807,10 @@ cc_library_static {
         "aidl/sta_network.cpp",
         "aidl/supplicant.cpp",
         "aidl/supplicant_wifi_rtt_controller.cpp",
+        "aidl/vendor_nan_iface.cpp",
     ],
     shared_libs: [
-        "android.hardware.wifi.supplicant-V5-ndk",
+        "android.hardware.wifi.supplicant-V6-ndk",
         "android.system.keystore2-V1-ndk",
         "libbinder_ndk",
         "libbase",
@@ -1779,8 +1825,12 @@ cc_library_static {
     ],
 }
 
-cc_library_static {
-    name: "libwpa_aidl_mainline",
+cc_defaults {
+    name: "libwpa_aidl_mainline_defaults",
+    optimize_for_size: true,
+    lto: {
+        thin: true,
+    },
     cppflags: [
         "-DMAINLINE_SUPPLICANT",
         "-Wall",
@@ -1804,7 +1854,7 @@ cc_library_static {
         "aidl/supplicant_wifi_rtt_controller.cpp",
     ],
     shared_libs: [
-        "android.hardware.wifi.supplicant-V5-ndk",
+        "android.hardware.wifi.supplicant-V6-ndk",
         "android.system.wifi.mainline_supplicant-ndk",
         "keystore2_use_latest_aidl_ndk_shared",
         "libbase",
@@ -1825,6 +1875,23 @@ cc_library_static {
         "com.android.wifi",
     ],
     min_sdk_version: "30",
+}
+
+cc_library_static {
+    name: "libwpa_aidl_mainline",
+    defaults: [
+        "libwpa_aidl_mainline_defaults",
+    ],
+}
+
+cc_library_static {
+    name: "libwpa_aidl_mainline_fuzzer",
+    cppflags: [
+        "-DSUPPLICANT_SERVICE_FUZZER",
+    ],
+    defaults: [
+        "libwpa_aidl_mainline_defaults",
+    ],
 }
 
 // wpa_supplicant.conf was previously generated by including wpa_supplicant_conf.mk
@@ -1868,4 +1935,40 @@ prebuilt_etc {
     name: "com.android.hardware.wpa_supplicant.rc",
     src: ":com.android.hardware.wpa_supplicant.rc-gen",
     installable: false,
+}
+
+// Dedicated binary for OTA Recovery ramdisk, stripped of AIDL, VINTF, and hardware service dependencies.
+wpa_supplicant_cc_binary {
+    name: "wpa_supplicant_ota_recovery",
+    stem: "wpa_supplicant",
+    ota_recovery_ramdisk: true,
+    relative_install_path: "hw",
+    shared_libs: [
+        "libc",
+        "libcrypto",
+        "libcutils",
+        "liblog",
+        "libnl",
+        "libssl",
+        "libbase",
+        "libutils",
+    ],
+    defaults: [
+        "wpa_supplicant_srcs_default",
+        "wpa_supplicant_cflags_default",
+        "wpa_supplicant_includes_default",
+        "wpa_supplicant_usd_defaults",
+    ],
+    soong_config_variables: {
+        board_wpa_supplicant_private_lib: {
+            static_libs: ["%s"],
+        },
+    },
+    cflags: [
+        "-UCONFIG_AIDL",
+        "-UCONFIG_CTRL_IFACE_AIDL",
+        "-DCONFIG_CTRL_IFACE_UNIX",
+        "-DCONFIG_NO_ANDROID_KEYSTORE", // Clean feature toggle to disable hardware keystore bindings
+        "-DCONFIG_DEBUG_FILE", // Enable -f argument to write logs directly to /tmp
+    ],
 }

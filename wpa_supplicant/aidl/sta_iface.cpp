@@ -24,6 +24,7 @@ extern "C"
 #include "rsn_supp/wpa.h"
 #include "rsn_supp/pmksa_cache.h"
 #include "src/common/nan_de.h"
+#include "pr_supplicant.h"
 }
 
 namespace {
@@ -405,8 +406,65 @@ bool validateUsdSubscribeConfig(UsdSubscribeConfig subscribeConfig) {
 	return true;
 }
 
-struct nan_publish_params convertAidlNanPublishParamsToInternal(const UsdPublishConfig& publishConfig) {
-	struct nan_publish_params nanPublishParams;
+template <typename Params>
+void populateUsdFreqListAndRangingMac(
+		Params& params,
+		const UsdBaseConfig& baseConfig,
+		const std::array<uint8_t, 6>& proximityRangingMacAddress,
+		std::vector<int32_t>& freqListOut) {
+	if (!baseConfig.freqsMhz.empty()) {
+		freqListOut = baseConfig.freqsMhz;
+		freqListOut.push_back(0); // Mandatory 0-terminator for int_array_len()
+		params.freq_list = freqListOut.data();
+	} else {
+		params.freq_list = nullptr;
+	}
+
+	static const std::array<uint8_t, 6> zero_mac = {0, 0, 0, 0, 0, 0};
+	if (baseConfig.isRangingEnabled) {
+		if (proximityRangingMacAddress != zero_mac) {
+			params.forced_addr = proximityRangingMacAddress.data();
+			params.proximity_ranging = true;
+			wpa_printf(MSG_DEBUG, "USD: using proximity ranging MAC address: "
+				   MACSTR, MAC2STR(proximityRangingMacAddress.data()));
+		} else {
+			wpa_printf(MSG_WARNING,
+				   "USD: ranging is enabled but proximity ranging MAC address is not updated yet.");
+		}
+	}
+}
+
+void setUsdDevIks(struct wpa_supplicant *wpa_s, const UsdBaseConfig& base) {
+	if (base.selfDevIk.has_value()) {
+		if (base.selfDevIk->data.size() == DEVICE_IDENTITY_KEY_LEN) {
+			wpas_pr_set_dev_ik(wpa_s, base.selfDevIk->data.data(),
+					   nullptr, nullptr, 0, true /* own */);
+		} else {
+			wpa_printf(MSG_WARNING,
+				   "USD: selfDevIk size mismatch (%zu != %d), skipping",
+				   base.selfDevIk->data.size(), DEVICE_IDENTITY_KEY_LEN);
+		}
+	}
+	if (base.peerDevIks.has_value()) {
+		for (const auto& peerKey : *base.peerDevIks) {
+			if (!peerKey.has_value()) continue;
+			if (peerKey->data.size() == DEVICE_IDENTITY_KEY_LEN) {
+				wpas_pr_set_dev_ik(wpa_s, peerKey->data.data(),
+						   nullptr, nullptr, 0, false /* peer */);
+			} else {
+				wpa_printf(MSG_WARNING,
+					   "USD: peerDevIk size mismatch (%zu != %d), skipping",
+					   peerKey->data.size(), DEVICE_IDENTITY_KEY_LEN);
+			}
+		}
+	}
+}
+
+struct nan_publish_params convertAidlNanPublishParamsToInternal(
+		const UsdPublishConfig& publishConfig,
+		const std::array<uint8_t, 6>& proximityRangingMacAddress,
+		std::vector<int32_t>& freqListOut) {
+	struct nan_publish_params nanPublishParams{};
 	nanPublishParams.unsolicited =
 		publishConfig.publishType == UsdPublishConfig::PublishType::UNSOLICITED_ONLY
 			|| publishConfig.publishType == UsdPublishConfig::PublishType::SOLICITED_AND_UNSOLICITED;
@@ -420,21 +478,25 @@ struct nan_publish_params convertAidlNanPublishParamsToInternal(const UsdPublish
 	nanPublishParams.freq = publishConfig.usdBaseConfig.defaultFreqMhz;
 	nanPublishParams.announcement_period = publishConfig.announcementPeriodMillis;
 	nanPublishParams.disable_events = !publishConfig.eventsEnabled;
-	// Pass the original pointer to the freq list, since the receiver will memcpy the data
-	nanPublishParams.freq_list = publishConfig.usdBaseConfig.freqsMhz.data();
+
+	populateUsdFreqListAndRangingMac(nanPublishParams, publishConfig.usdBaseConfig,
+					 proximityRangingMacAddress, freqListOut);
 	return nanPublishParams;
 }
 
 struct nan_subscribe_params convertAidlNanSubscribeParamsToInternal(
-		const UsdSubscribeConfig& subscribeConfig) {
-	struct nan_subscribe_params nanSubscribeParams;
+		const UsdSubscribeConfig& subscribeConfig,
+		const std::array<uint8_t, 6>& proximityRangingMacAddress,
+		std::vector<int32_t>& freqListOut) {
+	struct nan_subscribe_params nanSubscribeParams{};
 	nanSubscribeParams.active =
 		subscribeConfig.subscribeType == UsdSubscribeConfig::SubscribeType::ACTIVE_MODE;
 	nanSubscribeParams.ttl = subscribeConfig.usdBaseConfig.ttlSec;
 	nanSubscribeParams.freq = subscribeConfig.usdBaseConfig.defaultFreqMhz;
 	nanSubscribeParams.query_period = subscribeConfig.queryPeriodMillis;
-	// Pass the original pointer to the freq list, since the receiver will memcpy the data
-	nanSubscribeParams.freq_list = subscribeConfig.usdBaseConfig.freqsMhz.data();
+
+	populateUsdFreqListAndRangingMac(nanSubscribeParams, subscribeConfig.usdBaseConfig,
+					 proximityRangingMacAddress, freqListOut);
 	return nanSubscribeParams;
 }
 
@@ -456,6 +518,13 @@ void StaIface::invalidate() { is_valid_ = false; }
 bool StaIface::isValid()
 {
 	return (is_valid_ && (retrieveIfacePtr() != nullptr));
+}
+
+void StaIface::setProximityRangingMacAddress(const std::array<uint8_t, 6>& macAddress)
+{
+	proximity_ranging_mac_address_ = macAddress;
+	wpa_printf(MSG_DEBUG, "StaIface %s: Updated proximity ranging MAC address: "
+		   MACSTR, ifname_.c_str(), MAC2STR(proximity_ranging_mac_address_.data()));
 }
 
 ::ndk::ScopedAStatus StaIface::getName(
@@ -1167,11 +1236,13 @@ StaIface::listNetworksInternal()
 ndk::ScopedAStatus StaIface::registerCallbackInternal(
 	const std::shared_ptr<ISupplicantStaIfaceCallback> &callback)
 {
+#ifndef SUPPLICANT_SERVICE_FUZZER
 	AidlManager *aidl_manager = AidlManager::getInstance();
 	if (!aidl_manager ||
 		aidl_manager->addStaIfaceCallbackAidlObject(ifname_, callback)) {
 		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
 	}
+#endif
 	return ndk::ScopedAStatus::ok();
 }
 
@@ -1447,7 +1518,13 @@ ndk::ScopedAStatus StaIface::setCountryCodeInternal(
 		wpa_s, kSetCountryCode,
 		std::string(std::begin(code), std::end(code)));
 	if (!status.isOk()) {
-		return status;
+		char alpha2[3];
+		alpha2[0] = code[0];
+		alpha2[1] = code[1];
+		alpha2[2] = '\0';
+		if (wpa_drv_set_country(wpa_s, alpha2) < 0) {
+			return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
+		}
 	}
 	struct p2p_data *p2p = wpa_s->global->p2p;
 	if (p2p) {
@@ -1533,6 +1610,9 @@ ndk::ScopedAStatus StaIface::setWpsDeviceNameInternal(const std::string &name)
 ndk::ScopedAStatus StaIface::setWpsDeviceTypeInternal(
 	const std::vector<uint8_t> &type)
 {
+	if (type.size() != 8) {
+		return createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID);
+	}
 	std::array<uint8_t, 8> type_arr;
 	std::copy_n(type.begin(), 8, type_arr.begin());
 	return iface_config_utils::setWpsDeviceType(retrieveIfacePtr(), type_arr);
@@ -1599,7 +1679,7 @@ std::pair<uint32_t, ndk::ScopedAStatus> StaIface::addExtRadioWorkInternal(
 
 	if (radio_add_work(
 		wpa_s, freq_in_mhz, ework->type, 0, extRadioWorkStartCb,
-		ework)) {
+		ework) == nullptr) {
 		os_free(ework);
 		return {UINT32_MAX, createStatus(SupplicantStatusCode::FAILURE_UNKNOWN)};
 	}
@@ -2034,29 +2114,9 @@ StaIface::getConnectionCapabilitiesInternal()
 				capa.legacyMode = LegacyMode::A_MODE;
 			}
 		}
-		switch (wpa_s->connection_channel_bandwidth) {
-		case CHAN_WIDTH_20:
-			capa.channelBandwidth = static_cast<int32_t>(WifiChannelWidthInMhz::WIDTH_20);
-			break;
-		case CHAN_WIDTH_40:
-			capa.channelBandwidth = static_cast<int32_t>(WifiChannelWidthInMhz::WIDTH_40);
-			break;
-		case CHAN_WIDTH_80:
-			capa.channelBandwidth = static_cast<int32_t>(WifiChannelWidthInMhz::WIDTH_80);
-			break;
-		case CHAN_WIDTH_160:
-			capa.channelBandwidth = static_cast<int32_t>(WifiChannelWidthInMhz::WIDTH_160);
-			break;
-		case CHAN_WIDTH_80P80:
-			capa.channelBandwidth = static_cast<int32_t>(WifiChannelWidthInMhz::WIDTH_80P80);
-			break;
-		case CHAN_WIDTH_320:
-			capa.channelBandwidth = static_cast<int32_t>(WifiChannelWidthInMhz::WIDTH_320);
-			break;
-		default:
-			capa.channelBandwidth = static_cast<int32_t>(WifiChannelWidthInMhz::WIDTH_20);
-			break;
-		}
+		capa.channelBandwidth = static_cast<int32_t>(
+			convertSupplicantChannelWidthToAidl(
+				wpa_s->connection_channel_bandwidth));
 		capa.maxNumberRxSpatialStreams = wpa_s->connection_max_nss_rx;
 		capa.maxNumberTxSpatialStreams = wpa_s->connection_max_nss_tx;
 		capa.apTidToLinkMapNegotiationSupported = wpa_s->ap_t2lm_negotiation_support;
@@ -2252,6 +2312,10 @@ std::pair<MloLinksInfo, ndk::ScopedAStatus> StaIface::getConnectionMloLinksInfoI
 		    wpa_s->links[i].addr, wpa_s->links[i].addr + ETH_ALEN);
 		link.apLinkMacAddress = macAddrToArray(wpa_s->links[i].bssid);
 		link.frequencyMHz = wpa_s->links[i].freq;
+		link.channelBandwidth =
+			convertSupplicantChannelWidthToAidl(wpa_s->links[i].channel_bandwidth);
+		link.maxNumberRxSpatialStreams = wpa_s->links[i].max_nss_rx;
+		link.maxNumberTxSpatialStreams = wpa_s->links[i].max_nss_tx;
 		// TODO (b/259710591): Once supplicant implements TID-to-link
 		// mapping, copy it here. Mapping can be changed in two
 		// scenarios
@@ -2769,6 +2833,8 @@ std::pair<UsdCapabilities, ndk::ScopedAStatus> StaIface::getUsdCapabilitiesInter
 	capabilities.maxMatchFilterLengthBytes = kMaxUsdMatchFilterLengthBytes;
 	capabilities.maxNumPublishSessions = kMaxNumUsdPublishSessions;
 	capabilities.maxNumSubscribeSessions = kMaxNumUsdSubscribeSessions;
+	// PR is supported if the pr_data context has been successfully initialized
+	capabilities.isProximityRangingSupported = (wpa_global_ != nullptr && wpa_global_->pr != nullptr);
 	return {capabilities, ndk::ScopedAStatus::ok()};
 }
 
@@ -2785,23 +2851,21 @@ ndk::ScopedAStatus StaIface::startUsdPublishInternal(
 	}
 
 	struct wpa_supplicant *wpa_s = retrieveIfacePtr();
-	struct nan_publish_params nanPublishParams =
-		convertAidlNanPublishParamsToInternal(usdPublishConfig);
-
 	std::vector<int32_t> freqListCopy;
-	if (!usdPublishConfig.usdBaseConfig.freqsMhz.empty()) {
-		freqListCopy = usdPublishConfig.usdBaseConfig.freqsMhz;
-		freqListCopy.push_back(0);
-		nanPublishParams.freq_list = freqListCopy.data();
-	} else {
-		nanPublishParams.freq_list = nullptr;
+	struct nan_publish_params nanPublishParams =
+		convertAidlNanPublishParamsToInternal(
+			usdPublishConfig, proximity_ranging_mac_address_, freqListCopy);
+
+	if (nanPublishParams.proximity_ranging) {
+		setUsdDevIks(wpa_s, usdPublishConfig.usdBaseConfig);
 	}
 
 	int publishId = wpas_nan_publish(
 		wpa_s, usdPublishConfig.usdBaseConfig.serviceName.c_str(),
 		convertAidlServiceProtoTypeToInternal(
 			usdPublishConfig.usdBaseConfig.serviceProtoType),
-		ssiBuffer.get(), &nanPublishParams, false /* p2p */);
+		wpabuf_len(ssiBuffer.get()) == 0 ? nullptr : ssiBuffer.get(),
+		&nanPublishParams, false /* p2p */);
 
 	// Core supplicant does not have an internal callback for USD publish, but some
 	// implementations may decide to offload and return the result in a callback.
@@ -2831,23 +2895,21 @@ ndk::ScopedAStatus StaIface::startUsdSubscribeInternal(
 	}
 
 	struct wpa_supplicant *wpa_s = retrieveIfacePtr();
-	struct nan_subscribe_params nanSubscribeParams =
-		convertAidlNanSubscribeParamsToInternal(usdSubscribeConfig);
-
 	std::vector<int32_t> freqListCopy;
-	if (!usdSubscribeConfig.usdBaseConfig.freqsMhz.empty()) {
-		freqListCopy = usdSubscribeConfig.usdBaseConfig.freqsMhz;
-		freqListCopy.push_back(0);
-		nanSubscribeParams.freq_list = freqListCopy.data();
-	} else {
-		nanSubscribeParams.freq_list = nullptr;
+	struct nan_subscribe_params nanSubscribeParams =
+		convertAidlNanSubscribeParamsToInternal(
+			usdSubscribeConfig, proximity_ranging_mac_address_, freqListCopy);
+
+	if (nanSubscribeParams.proximity_ranging) {
+		setUsdDevIks(wpa_s, usdSubscribeConfig.usdBaseConfig);
 	}
 
 	int subscribeId = wpas_nan_subscribe(
 		wpa_s, usdSubscribeConfig.usdBaseConfig.serviceName.c_str(),
 		convertAidlServiceProtoTypeToInternal(
 			usdSubscribeConfig.usdBaseConfig.serviceProtoType),
-		ssiBuffer.get(), &nanSubscribeParams, false /* p2p */);
+		wpabuf_len(ssiBuffer.get()) == 0 ? nullptr : ssiBuffer.get(),
+		&nanSubscribeParams, false /* p2p */);
 
 	// See comment in startUsdPublishInternal regarding callbacks
 	AidlManager *aidl_manager = AidlManager::getInstance();
@@ -2876,7 +2938,9 @@ ndk::ScopedAStatus StaIface::startUsdSubscribeInternal(
 		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
 	}
 	int status = wpas_nan_update_publish(
-		retrieveIfacePtr(), publishId, ssiBuffer.get());
+		retrieveIfacePtr(), publishId,
+		wpabuf_len(ssiBuffer.get()) == 0 ? nullptr : ssiBuffer.get(),
+		NULL);
 	if (status < 0) {
 		wpa_printf(MSG_INFO, "Failed to update USD publish");
 		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
@@ -2911,7 +2975,7 @@ ndk::ScopedAStatus StaIface::startUsdSubscribeInternal(
 	int reqInstanceId = messageInfo.peerId;
 	int status = wpas_nan_transmit(
 		retrieveIfacePtr(), handle, msgBuffer.get(), nullptr /* elems */,
-		messageInfo.peerMacAddress.data(), reqInstanceId);
+		messageInfo.peerMacAddress.data(), reqInstanceId, nullptr/*cookie*/);
 	if (status < 0) {
 		wpa_printf(MSG_INFO, "Failed to send USD message");
 		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);

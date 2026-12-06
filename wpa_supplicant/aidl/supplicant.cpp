@@ -11,6 +11,7 @@
 #include "misc_utils.h"
 #include "supplicant.h"
 #include "p2p_iface.h"
+#include "vendor_nan_iface.h"
 
 #include <android-base/file.h>
 #include <fcntl.h>
@@ -218,6 +219,11 @@ namespace supplicant {
 using aidl_return_util::validateAndCall;
 using misc_utils::createStatus;
 using misc_utils::createStatusWithMsg;
+#ifdef MAINLINE_SUPPLICANT
+using NanIface = aidl::android::system::wifi::mainline_supplicant::NanIface;
+#else
+using NanIface = aidl::android::hardware::wifi::supplicant::VendorNanIface;
+#endif
 
 Supplicant::Supplicant(struct wpa_global* global) : wpa_global_(global) {}
 bool Supplicant::isValid()
@@ -482,7 +488,16 @@ Supplicant::addP2pInterfaceInternal(const std::string& name)
 	}
 	// The supplicant core creates a corresponding aidl object via
 	// AidlManager when |wpa_supplicant_add_iface| is called.
-	return getP2pInterfaceInternal(name);
+	auto res = getP2pInterfaceInternal(name);
+	if (!res.second.isOk()) {
+		struct wpa_supplicant* wpa_s =
+			wpa_supplicant_get_iface(wpa_global_, name.c_str());
+		if (wpa_s && ((wpa_s == wpa_s->parent && wpa_s->global->p2p_init_wpa_s == wpa_s) ||
+			(wpa_s == wpa_s->p2pdev && wpa_s->p2p_mgmt))) {
+			wpa_supplicant_remove_iface(wpa_global_, wpa_s, 0);
+		}
+	}
+	return res;
 }
 
 std::pair<std::shared_ptr<ISupplicantStaIface>, ndk::ScopedAStatus>
@@ -628,11 +643,13 @@ Supplicant::listInterfacesInternal()
 ndk::ScopedAStatus Supplicant::registerCallbackInternal(
 	const std::shared_ptr<ISupplicantCallback>& callback)
 {
+#ifndef SUPPLICANT_SERVICE_FUZZER
 	AidlManager* aidl_manager = AidlManager::getInstance();
 	if (!aidl_manager ||
 		aidl_manager->addSupplicantCallbackAidlObject(callback)) {
 		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
 	}
+#endif
 	return ndk::ScopedAStatus::ok();
 }
 
@@ -728,6 +745,176 @@ Supplicant::createRttControllerInternal(const std::string &ifaceName)
 	return {rtt_controller, ndk::ScopedAStatus::ok()};
 }
 
+::ndk::ScopedAStatus Supplicant::addNanInterface(
+	const std::string& in_ifName,
+	std::shared_ptr<ISupplicantNanIface>* _aidl_return)
+{
+#ifdef MAINLINE_SUPPLICANT
+	return createStatus(SupplicantStatusCode::FAILURE_UNSUPPORTED);
+#else
+	return validateAndCall(
+			this, SupplicantStatusCode::FAILURE_IFACE_INVALID,
+			&Supplicant::addNanInterfaceInternal, _aidl_return,
+			in_ifName);
+#endif
+}
+
+::ndk::ScopedAStatus Supplicant::removeNanInterface(
+	const std::shared_ptr<ISupplicantNanIface>& in_iface)
+{
+#ifdef MAINLINE_SUPPLICANT
+	return createStatus(SupplicantStatusCode::FAILURE_UNSUPPORTED);
+#else
+	return validateAndCall(
+			this, SupplicantStatusCode::FAILURE_IFACE_INVALID,
+			&Supplicant::removeNanInterfaceInternal, in_iface);
+#endif
+}
+
+#ifndef MAINLINE_SUPPLICANT
+std::pair<std::shared_ptr<ISupplicantNanIface>, ndk::ScopedAStatus>
+Supplicant::addNanInterfaceInternal(const std::string& ifaceName)
+{
+	u8 addr[ETH_ALEN];
+	size_t pos = ifaceName.find('-');
+	if (ifaceName.empty() || pos == std::string::npos) {
+		wpa_printf(
+				MSG_ERROR, "Invalid iface name format: %s",
+				ifaceName.c_str());
+		return {
+				nullptr,
+				createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID)};
+	}
+
+	// The ifaceName is expected to be in the format of <nan_iface_name>-<primary_iface_name>.
+	// For example, "aware_nmi0-wlan0", where "aware_nmi0" is the NAN interface to be created
+	// and "wlan0" is the existing primary interface which acts as a parent for the NAN
+	// interface.
+	std::string nan_iface_name, primary_iface_name;
+	nan_iface_name = ifaceName.substr(0, pos);
+	primary_iface_name = ifaceName.substr(pos + 1);
+
+	if (active_nan_ifaces_.find(nan_iface_name) != active_nan_ifaces_.end()) {
+		wpa_printf(MSG_ERROR, "NAN interface already exists");
+		std::shared_ptr<ISupplicantNanIface> nan_iface =
+				active_nan_ifaces_[nan_iface_name];
+		return {nan_iface, ndk::ScopedAStatus::ok()};
+	}
+	struct wpa_supplicant* wpa_s =
+			wpa_supplicant_get_iface(wpa_global_, primary_iface_name.c_str());
+
+	if (!wpa_s) {
+		wpa_printf(MSG_ERROR, "nl80211 parent interface not found");
+		return {
+				nullptr,
+				createStatus(SupplicantStatusCode::FAILURE_UNKNOWN)};
+	}
+
+	if (ensureConfigFileExistsAtPath(kSystemTemplateConfPath) != 0) {
+		wpa_printf(
+				MSG_ERROR, "Conf file does not exist: %s",
+				kSystemTemplateConfPath);
+		return {
+				nullptr,
+				createStatus(SupplicantStatusCode::FAILURE_UNKNOWN)};
+	}
+
+	if (wpa_drv_if_add(
+			wpa_s, WPA_IF_NAN, nan_iface_name.c_str(), NULL, NULL, NULL, addr,
+			NULL) < 0) {
+		wpa_printf(MSG_ERROR, "Failed to create NAN iface");
+		return {
+				nullptr,
+				createStatus(SupplicantStatusCode::FAILURE_UNKNOWN)};
+	}
+
+	struct wpa_interface iface_params = {};
+	iface_params.nan_mgmt = true;
+	iface_params.driver = kIfaceDriverName;
+	iface_params.ifname = nan_iface_name.c_str();
+	iface_params.confname = kSystemTemplateConfPath;
+
+	struct wpa_supplicant* nan_wpa_s =
+			wpa_supplicant_add_iface(wpa_global_, &iface_params, wpa_s);
+	if (!nan_wpa_s) {
+		wpa_drv_if_remove(wpa_s, WPA_IF_NAN, nan_iface_name.c_str());
+		wpa_printf(
+				MSG_ERROR, "Unable to add interface %s",
+				nan_iface_name.c_str());
+		return {
+				nullptr,
+				createStatus(SupplicantStatusCode::FAILURE_UNKNOWN)};
+	}
+
+	std::shared_ptr<NanIface> nanIface;
+	AidlManager *aidl_manager = AidlManager::getInstance();
+	if (!aidl_manager ||
+		aidl_manager->getNanIfaceAidlObjectByIfname(nan_iface_name, &nanIface)) {
+		wpa_printf(MSG_ERROR, "Failed to get NAN interface object");
+		wpa_supplicant_remove_iface(wpa_global_, nan_wpa_s, 0);
+		wpa_drv_if_remove(wpa_s, WPA_IF_NAN, nan_iface_name.c_str());
+		return {nullptr, createStatus(SupplicantStatusCode::FAILURE_IFACE_UNKNOWN)};
+	}
+
+	active_nan_ifaces_[nan_iface_name] = nanIface;
+
+	wpa_printf(
+			MSG_INFO, "Interface %s added successfully", nan_iface_name.c_str());
+	return {nanIface, ndk::ScopedAStatus::ok()};
+}
+
+ndk::ScopedAStatus Supplicant::removeNanInterfaceInternal(
+	const std::shared_ptr<ISupplicantNanIface>& iface)
+{
+	if (!iface) {
+		wpa_printf(MSG_ERROR, "Null iface provided");
+		return createStatus(SupplicantStatusCode::FAILURE_ARGS_INVALID);
+	}
+
+	std::string nan_iface_name;
+	for (const auto& [name, active_iface] : active_nan_ifaces_) {
+		if (active_iface == iface) {
+			nan_iface_name = name;
+			break;
+		}
+	}
+
+	if (nan_iface_name.empty()) {
+		wpa_printf(MSG_ERROR, "NAN interface not found in active interfaces");
+		return createStatus(SupplicantStatusCode::FAILURE_IFACE_UNKNOWN);
+	}
+
+	struct wpa_supplicant* wpa_s =
+			wpa_supplicant_get_iface(wpa_global_, nan_iface_name.c_str());
+	if (!wpa_s) {
+		wpa_printf(MSG_ERROR, "Interface %s does not exist",
+				   nan_iface_name.c_str());
+		return createStatus(SupplicantStatusCode::FAILURE_IFACE_UNKNOWN);
+	}
+	struct wpa_supplicant* primary_wpa_s =
+			wpa_s->parent ? wpa_s->parent : wpa_global_->ifaces;
+	if (!primary_wpa_s) {
+		wpa_printf(MSG_ERROR, "Primary interface does not exist");
+		return createStatus(SupplicantStatusCode::FAILURE_IFACE_UNKNOWN);
+	}
+
+	if (wpa_supplicant_remove_iface(wpa_global_, wpa_s, 0)) {
+		wpa_printf(MSG_ERROR, "Unable to remove interface %s",
+				   nan_iface_name.c_str());
+		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
+	}
+
+	active_nan_ifaces_.erase(nan_iface_name);
+	if (wpa_drv_if_remove(primary_wpa_s, WPA_IF_NAN, nan_iface_name.c_str())) {
+		wpa_printf(MSG_ERROR, "Failed to remove NAN iface %s in WPA driver",
+				   nan_iface_name.c_str());
+	}
+
+	wpa_printf(MSG_INFO, "Interface %s was removed successfully",
+			   nan_iface_name.c_str());
+	return ndk::ScopedAStatus::ok();
+}
+#endif
 
 }  // namespace supplicant
 }  // namespace wifi

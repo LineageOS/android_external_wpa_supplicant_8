@@ -50,10 +50,17 @@ struct nl80211_global {
 
 	/* pending events that happened while waiting for a sync reply */
 	struct dl_list pending_events;
+	/* set while nl80211_deliver_pending_events() is running */
+	bool delivering_pending_events;
 #ifdef CONFIG_NAN
-	/* dedicated socket for NAN interface creation and events */
+	/* Dedicated socket for NAN interface creation and events */
 	struct nl_sock *nl_nan;
-#endif
+#endif /* CONFIG_NAN */
+#if defined(CONFIG_PR) || defined(CONFIG_NAN)
+	/* Dedicated socket for PR/NAN peer measurement commands and events */
+	struct nl_sock *nl_pr;
+	int nl_pr_refcount;
+#endif /* CONFIG_PR || CONFIG_NAN */
 };
 
 struct nl80211_wiphy_data {
@@ -221,6 +228,7 @@ struct wpa_driver_nl80211_data {
 	unsigned int unsol_bcast_probe_resp:1;
 	unsigned int qca_do_acs:1;
 	unsigned int brcm_do_acs:1;
+	unsigned int unisoc_do_acs:1;
 	unsigned int uses_6ghz:1;
 	unsigned int chip_vendor_id;
 	unsigned int os_vendor_id;
@@ -299,11 +307,15 @@ struct wpa_driver_nl80211_data {
 	size_t pending_t2lm_data_len;
 	u8 *pending_link_reconfig_data;
 	size_t pending_link_reconfig_data_len;
+	unsigned int qca_vendor_ext_auth:1;
 #endif /* CONFIG_DRIVER_NL80211_QCA */
 
 #ifdef CONFIG_NAN
 	unsigned int nan_started:1;
 #endif /* CONFIG_NAN */
+#ifdef CONFIG_PR
+	struct i802_bss *pd_bss; /* PD wdev; not in the BSS list */
+#endif /* CONFIG_PR */
 };
 
 struct nl80211_err_info {
@@ -412,7 +424,7 @@ int nl80211_send_monitor(struct wpa_driver_nl80211_data *drv,
 int wpa_driver_nl80211_capa(struct wpa_driver_nl80211_data *drv);
 struct hostapd_hw_modes *
 nl80211_get_hw_feature_data(void *priv, u16 *num_modes, u16 *flags,
-			    u8 *dfs_domain);
+			    u8 *dfs_domain, char *alpha2, size_t alpha2_len);
 
 int process_global_event(struct nl_msg *msg, void *arg);
 int process_bss_event(struct nl_msg *msg, void *arg);

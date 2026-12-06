@@ -2379,12 +2379,14 @@ static int wpa_supplicant_ctrl_iface_status(struct wpa_supplicant *wpa_s,
 
 		if (wpa_s->connection_set &&
 		    (wpa_s->connection_ht || wpa_s->connection_vht ||
-		     wpa_s->connection_he || wpa_s->connection_eht)) {
+		     wpa_s->connection_he || wpa_s->connection_eht ||
+		     wpa_s->connection_uhr)) {
 			ret = os_snprintf(pos, end - pos,
 					  "wifi_generation=%u\n",
+					  wpa_s->connection_uhr ? 8 :
 					  wpa_s->connection_eht ? 7 :
-					  (wpa_s->connection_he ? 6 :
-					   (wpa_s->connection_vht ? 5 : 4)));
+					  wpa_s->connection_he ? 6 :
+					  wpa_s->connection_vht ? 5 : 4);
 			if (os_snprintf_error(end - pos, ret))
 				return pos - buf;
 			pos += ret;
@@ -4632,6 +4634,19 @@ static int ctrl_iface_get_capability_auth_alg(struct wpa_supplicant *wpa_s,
 
 #endif /* CONFIG_PASN */
 
+#if defined(CONFIG_ENC_ASSOC) && defined(CONFIG_PASN) && defined(CONFIG_SAE)
+	if ((wpa_s->drv_flags & WPA_DRIVER_FLAGS_SAE) &&
+	    (wpa_s->drv_flags2 & WPA_DRIVER_FLAGS2_EPPKE) &&
+	    (wpa_s->drv_flags2 &
+	     WPA_DRIVER_FLAGS2_ASSOCIATION_FRAME_ENCRYPTION)) {
+		ret = os_snprintf(pos, end - pos, "%sEPPKE",
+				  pos == buf ? "" : " ");
+		if (os_snprintf_error(end - pos, ret))
+			return pos - buf;
+		pos += ret;
+	}
+#endif /* CONFIG_ENC_ASSOC && CONFIG_PASN && CONFIG_SAE */
+
 	return pos - buf;
 }
 
@@ -4958,7 +4973,8 @@ static int wpa_supplicant_ctrl_iface_get_capability(
 #endif /* CONFIG_NAN_USD */
 #ifdef CONFIG_NAN
 		if ((wpa_s->drv_flags2 & WPA_DRIVER_FLAGS2_SUPPORT_NAN)) {
-			res = os_snprintf(pos, buflen, " NAN");
+			res = os_snprintf(pos, buflen, "%sNAN",
+					  pos == buf ? "" : " ");
 			if (os_snprintf_error(buflen, res))
 				return -1;
 
@@ -7371,7 +7387,7 @@ static int p2p_ctrl_group_add_persistent(struct wpa_supplicant *wpa_s,
 					     vht_chwidth, he, edmg,
 					     NULL, 0, 0, allow_6ghz, 0,
 					     go_bssid, NULL, NULL, NULL, 0,
-					     join);
+					     join, false);
 }
 
 
@@ -7941,7 +7957,8 @@ static void p2p_ctrl_flush(struct wpa_supplicant *wpa_s)
 #ifdef CONFIG_TESTING_OPTIONS
 	os_free(wpa_s->get_pref_freq_list_override);
 	wpa_s->get_pref_freq_list_override = NULL;
-	p2p_set_invitation_op_freq(wpa_s->global->p2p, -1);
+	if (wpa_s->global->p2p)
+		p2p_set_invitation_op_freq(wpa_s->global->p2p, -1);
 #endif /* CONFIG_TESTING_OPTIONS */
 
 	wpas_p2p_stop_find(wpa_s);
@@ -9212,8 +9229,9 @@ static void wpa_supplicant_ctrl_iface_flush(struct wpa_supplicant *wpa_s)
 
 	wpa_s->conf->ignore_old_scan_res = 0;
 
-	wpas_pr_flush(wpa_s);
 	wpas_nan_de_flush(wpa_s);
+
+	wpas_pr_flush(wpa_s);
 }
 
 
@@ -9333,8 +9351,8 @@ static int wpas_ctrl_radio_work_add(struct wpa_supplicant *wpa_s, char *cmd,
 		wpa_s->ext_work_id++;
 	ework->id = wpa_s->ext_work_id;
 
-	if (radio_add_work(wpa_s, freq, ework->type, 0, wpas_ctrl_radio_work_cb,
-			   ework) < 0) {
+	if (!radio_add_work(wpa_s, freq, ework->type, 0,
+			    wpas_ctrl_radio_work_cb, ework)) {
 		os_free(ework);
 		return -1;
 	}
@@ -10689,6 +10707,24 @@ static int wpas_ctrl_iface_send_twt_teardown(struct wpa_supplicant *wpa_s,
 	return wpas_twt_send_teardown(wpa_s, flags);
 }
 
+
+static int wpas_ctrl_iface_get_tk(struct wpa_supplicant *wpa_s, char *buf,
+				  size_t buflen)
+{
+	u8 tk[WPA_TK_MAX_LEN];
+	size_t tk_len = 0;
+	int ret;
+
+	if (wpa_sm_get_cached_tk(wpa_s->wpa, tk, &tk_len) < 0) {
+		ret = os_snprintf(buf, buflen, "FAIL");
+	} else {
+		ret = wpa_snprintf_hex(buf, buflen, tk, tk_len);
+		forced_memzero(tk, sizeof(tk));
+	}
+
+	return ret;
+}
+
 #endif /* CONFIG_TESTING_OPTIONS */
 
 
@@ -11498,7 +11534,8 @@ static int wpas_ctrl_iface_pasn_start(struct wpa_supplicant *wpa_s, char *cmd)
 	}
 
 	ret = wpas_pasn_auth_start(wpa_s, wpa_s->own_addr, bssid, akmp, cipher,
-				   group, id, comeback, comeback_len);
+				   group, id, comeback, comeback_len,
+				   WLAN_AUTH_PASN, 0, 0, 0, NULL, false);
 out:
 	os_free(comeback);
 	return ret;
@@ -11526,51 +11563,150 @@ static int wpas_ctrl_iface_pr_pasn_start(struct wpa_supplicant *wpa_s,
 					 char *cmd)
 {
 	char *token, *context = NULL;
-	u8 addr[ETH_ALEN];
-	int freq = 0, forced_pr_freq = 0;
-	u8 ranging_type = 0, role = 0, auth_mode = 0;
+	struct pr_pasn_ranging_params params;
 	bool got_addr = false;
+	int interval_time = 0;
+
+	os_memset(&params, 0, sizeof(params));
+	params.action = PR_PASN_AND_RANGING;
 
 	while ((token = str_token(cmd, " ", &context))) {
 		if (os_strncmp(token, "addr=", 5) == 0) {
-			if (hwaddr_aton(token + 5, addr))
+			if (hwaddr_aton(token + 5, params.peer_addr))
 				return -1;
 			got_addr = true;
 		} else if (os_strcmp(token, "role=ISTA") == 0) {
-			role |= PR_ISTA_SUPPORT;
+			params.ranging_role |= PR_ISTA_SUPPORT;
 		} else if (os_strcmp(token, "role=RSTA") == 0) {
-			role |= PR_RSTA_SUPPORT;
+			params.ranging_role |= PR_RSTA_SUPPORT;
 		} else if (os_strcmp(token, "ranging_type=EDCA") == 0) {
-			ranging_type |= PR_EDCA_BASED_RANGING;
+			params.ranging_type |= PR_EDCA_BASED_RANGING;
 		} else if (os_strcmp(token, "ranging_type=NTB-OPEN-PHY") == 0) {
-			ranging_type |= PR_NTB_OPEN_BASED_RANGING;
+			params.ranging_type |= PR_NTB_OPEN_BASED_RANGING;
 		} else if (os_strcmp(token, "ranging_type=NTB-SEC-PHY") == 0) {
-			ranging_type |= PR_NTB_SECURE_LTF_BASED_RANGING;
+			params.ranging_type |= PR_NTB_SECURE_LTF_BASED_RANGING;
 		} else if (os_strncmp(token, "freq=", 5) == 0) {
-			freq = atoi(token + 5);
+			params.freq = atoi(token + 5);
 		} else if (os_strncmp(token, "auth=", 5) == 0) {
-			auth_mode = atoi(token + 5);
+			params.auth_mode = atoi(token + 5);
 		} else if (os_strncmp(token, "forced_pr_freq=", 15) == 0) {
-			forced_pr_freq = atoi(token + 15);
+			params.forced_pr_freq = atoi(token + 15);
+		} else if (os_strncmp(token, "preferred_freq=", 15) == 0) {
+			params.preferred_freq = atoi(token + 15);
+		} else if (os_strncmp(token, "num_bursts_exp=", 15) == 0) {
+			params.num_bursts_exp = atoi(token + 15);
+		} else if (os_strncmp(token, "ftmr_retries=", 13) == 0) {
+			params.ftmr_retries = atoi(token + 13);
+		} else if (os_strncmp(token, "burst_duration=", 15) == 0) {
+			params.burst_duration = atoi(token + 15);
+		} else if (os_strncmp(token, "ftms_per_burst=", 15) == 0) {
+			params.ftms_per_burst = atoi(token + 15);
+		} else if (os_strncmp(token, "interval_time=", 14) == 0) {
+			interval_time = atoi(token + 14);
+		} else if (os_strncmp(token, "min_time_between_meas=", 22) ==
+			   0) {
+			params.min_time_between_measurements = atoi(token + 22);
+		} else if (os_strncmp(token, "max_time_between_meas=", 22) ==
+			   0) {
+			params.max_time_between_measurements = atoi(token + 22);
+		} else if (os_strncmp(token, "availability_window=", 20) == 0) {
+			params.availability_window = atoi(token + 20);
+		} else if (os_strcmp(token, "request_lci=1") == 0) {
+			params.request_lci = true;
+		} else if (os_strcmp(token, "request_civicloc=1") == 0) {
+			params.request_civicloc = true;
+		} else if (os_strncmp(token, "continuous_session_time=", 24) ==
+			   0) {
+			params.continuous_ranging_session_time =
+				atoi(token + 24);
+		} else if (os_strncmp(token, "src_addr=", 9) == 0) {
+			if (hwaddr_aton(token + 9, params.src_addr))
+				return -1;
+		} else if (os_strcmp(token, "pasn_role=INITIATOR") == 0) {
+			params.pasn_role = PR_ROLE_PASN_INITIATOR;
+		} else if (os_strcmp(token, "pasn_role=RESPONDER") == 0) {
+			params.pasn_role = PR_ROLE_PASN_RESPONDER;
+		} else if (os_strcmp(token, "lmr_feedback=1") == 0) {
+			params.lmr_feedback = true;
+		} else if (os_strncmp(token, "ingress_threshold=", 18) == 0) {
+			params.ingress_threshold = atoll(token + 18);
+		} else if (os_strncmp(token, "egress_threshold=", 17) == 0) {
+			params.egress_threshold = atoll(token + 17);
+		} else if (os_strcmp(token, "pd_suppress_results=1") == 0) {
+			params.pr_suppress_results = true;
+		} else if (os_strncmp(token, "password=", 9) == 0) {
+			size_t pwd_len = os_strlen(token + 9);
+
+			if (pwd_len == 0 ||
+			    pwd_len >= sizeof(params.password)) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: PR_PASN_START invalid password length %zu",
+					   pwd_len);
+				return -1;
+			}
+			os_strlcpy(params.password, token + 9,
+				   sizeof(params.password));
+			params.password_valid = true;
+		} else if (os_strncmp(token, "pmk=", 4) == 0) {
+			size_t pmk_len = os_strlen(token + 4) / 2;
+
+			if (pmk_len != 32 && pmk_len != 48 && pmk_len != 64) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: PR_PASN_START invalid PMK length %zu",
+					   pmk_len);
+				return -1;
+			}
+			if (hexstr2bin(token + 4, params.pmk, pmk_len)) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: PR_PASN_START invalid PMK");
+				return -1;
+			}
+			params.pmk_len = pmk_len;
 		} else {
 			wpa_printf(MSG_DEBUG,
-				   "CTRL: PASN invalid parameter: '%s'",
+				   "CTRL: PR_PASN_START invalid parameter: '%s'",
 				   token);
 			return -1;
 		}
 	}
 
-	if (!got_addr || ranging_type == 0 || role == 0 || freq == 0) {
+	/*
+	 * Map interval_time to the appropriate protocol-specific field:
+	 * - EDCA: burst_period
+	 * - NTB: nominal_time (nominal time between measurements)
+	 */
+	if (interval_time > 0) {
+		if (params.ranging_type & PR_EDCA_BASED_RANGING)
+			params.burst_period = interval_time;
+		else if (params.ranging_type &
+			 (PR_NTB_OPEN_BASED_RANGING |
+			  PR_NTB_SECURE_LTF_BASED_RANGING))
+			params.nominal_time = interval_time;
+	}
+
+	if (!got_addr || params.ranging_type == 0 || params.ranging_role == 0 ||
+	    params.freq == 0) {
 		wpa_printf(MSG_DEBUG,
-			   "CTRL: Proximity Ranging PASN missing parameter");
+			   "CTRL: PR_PASN_START missing parameter");
 		return -1;
 	}
+
+	/* pmk and password are only valid for authenticated modes */
+	if (params.auth_mode == PR_PASN_AUTH_MODE_PASN &&
+	    (params.pmk_len > 0 || params.password_valid)) {
+		wpa_printf(MSG_INFO,
+			   "CTRL: PR_PASN_START pmk/password not applicable for unauthenticated mode");
+		return -1;
+	}
+
 	wpa_printf(MSG_DEBUG,
-		   "CTRL: PR PASN params: ranging type=0x%x, role=0x%x, auth_mode=%d, forced pr freq=%d, addr=" MACSTR,
-		   ranging_type, role, auth_mode, forced_pr_freq,
-		   MAC2STR(addr));
-	return wpas_pr_initiate_pasn_auth(wpa_s, addr, freq, auth_mode, role,
-					  ranging_type, forced_pr_freq);
+		   "CTRL: PR_PASN_START params: ranging type=0x%x, role=0x%x,"
+		   " auth_mode=%d, freq=%d, addr=" MACSTR " src_addr=" MACSTR " pasn_role=%d",
+		   params.ranging_type, params.ranging_role, params.auth_mode,
+		   params.freq, MAC2STR(params.peer_addr),
+		   MAC2STR(params.src_addr), params.pasn_role);
+
+	return wpas_pr_pasn_trigger(wpa_s, &params);
 }
 
 
@@ -12636,6 +12772,21 @@ static int wpas_ctrl_iface_mlo_status(struct wpa_supplicant *wpa_s,
 		if (os_snprintf_error(end - pos, ret))
 			return pos - buf;
 		pos += ret;
+
+		if (wpa_s->connection_set) {
+			ret = os_snprintf(
+				pos, end - pos,
+				"max_nss_rx=%u\n"
+				"max_nss_tx=%u\n"
+				"channel_width=%u\n",
+				wpa_s->links[i].max_nss_rx,
+				wpa_s->links[i].max_nss_tx,
+				channel_width_to_int(
+					wpa_s->links[i].channel_bandwidth));
+			if (os_snprintf_error(end - pos, ret))
+				return pos - buf;
+			pos += ret;
+		}
 	}
 
 	return pos - buf;
@@ -12718,6 +12869,20 @@ static int wpas_ctrl_ml_probe(struct wpa_supplicant *wpa_s, char *cmd)
 
 #if defined(CONFIG_NAN) || defined(CONFIG_NAN_USD)
 
+static bool wpas_nan_gtk_cs_supported(const int *cipher_list)
+{
+	unsigned int i;
+
+	for (i = 0; cipher_list && cipher_list[i]; i++) {
+		if (cipher_list[i] == NAN_CS_GTK_CCMP_128 ||
+		    cipher_list[i] == NAN_CS_GTK_GCMP_256)
+			return true;
+	}
+
+	return false;
+}
+
+
 static int wpas_ctrl_nan_publish(struct wpa_supplicant *wpa_s, char *cmd,
 				 char *buf, size_t buflen)
 {
@@ -12732,6 +12897,8 @@ static int wpas_ctrl_nan_publish(struct wpa_supplicant *wpa_s, char *cmd,
 	int *cipher_list = NULL;
 	u8 nd_pmk[PMK_LEN];
 	bool p2p = false;
+	u8 forced_addr[ETH_ALEN];
+	bool security_required_set = false;
 
 	os_memset(&params, 0, sizeof(params));
 	/* USD shall use both solicited and unsolicited transmissions */
@@ -12817,6 +12984,58 @@ static int wpas_ctrl_nan_publish(struct wpa_supplicant *wpa_s, char *cmd,
 			continue;
 		}
 
+		if (os_strncmp(token, "ingress_distance_cm=", 20) == 0) {
+			int val = atoi(token + 20);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ingress_distance_cm: %s",
+					   token);
+				goto fail;
+			}
+			params.ingress_distance_cm = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "egress_distance_cm=", 19) == 0) {
+			int val = atoi(token + 19);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid egress_distance_cm: %s",
+					   token);
+				goto fail;
+			}
+			params.egress_distance_cm = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_interval_ms=", 20) == 0) {
+			int val = atoi(token + 20);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_interval_ms: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_interval_ms = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_indication_type=", 24) == 0) {
+			int val = atoi(token + 24);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_indication_type: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_indication_type = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
 		if (os_strcmp(token, "sync=1") == 0) {
 			params.sync = true;
 			continue;
@@ -12873,13 +13092,101 @@ static int wpas_ctrl_nan_publish(struct wpa_supplicant *wpa_s, char *cmd,
 			continue;
 		}
 
+		if (os_strcmp(token, "gtk_required=1") == 0) {
+			params.gtk_required = true;
+			continue;
+		}
+
+		if (os_strcmp(token, "data_path=1") == 0) {
+			params.data_path = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "forced_addr=", 12) == 0) {
+			if (hwaddr_aton(token + 12, forced_addr)) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid forced_addr");
+				goto fail;
+			}
+			params.forced_addr = forced_addr;
+			continue;
+		}
+
+		if (os_strcmp(token, "security_required=0") == 0) {
+			params.security_required = false;
+			security_required_set = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_freq=", 13) == 0) {
+			int val = atoi(token + 13);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_freq: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_freq = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_channel=", 16) == 0) {
+			int val = atoi(token + 16);
+			if (val < 0 || val > 255) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_channel: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_channel = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_op_class=", 17) == 0) {
+			int val = atoi(token + 17);
+			if (val < 0 || val > 255) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_op_class: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_op_class = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_bw=", 11) == 0) {
+			int val = atoi(token + 11);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_bw: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_bw = val;
+			params.proximity_ranging = true;
+			continue;
+		}
 		wpa_printf(MSG_INFO, "CTRL: Invalid NAN_PUBLISH parameter: %s",
 			   token);
 		goto fail;
 	}
 
-	publish_id = wpas_nan_publish(wpa_s, service_name, srv_proto_type, ssi,
-				      &params, p2p);
+	/* Default security_required to true when cipher suites are specified */
+	if (params.cipher_suites_list && !security_required_set)
+		params.security_required = true;
+
+	if (params.gtk_required &&
+	    !wpas_nan_gtk_cs_supported(params.cipher_suites_list)) {
+		wpa_printf(MSG_INFO,
+			   "CTRL: GTK required but no GTK cipher suite configured");
+		goto fail;
+	}
+
+	publish_id = wpas_nan_publish(wpa_s, service_name, srv_proto_type,
+				      ssi, &params, p2p);
 	if (publish_id > 0)
 		ret = os_snprintf(buf, buflen, "%d", publish_id);
 fail:
@@ -12950,7 +13257,7 @@ static int wpas_ctrl_nan_update_publish(struct wpa_supplicant *wpa_s,
 		goto fail;
 	}
 
-	ret = wpas_nan_update_publish(wpa_s, publish_id, ssi);
+	ret = wpas_nan_update_publish(wpa_s, publish_id, ssi, NULL);
 fail:
 	wpabuf_free(ssi);
 	return ret;
@@ -12994,6 +13301,7 @@ static int wpas_ctrl_nan_subscribe(struct wpa_supplicant *wpa_s, char *cmd,
 	enum nan_service_protocol_type srv_proto_type = 0;
 	int *freq_list = NULL;
 	bool p2p = false;
+	u8 forced_addr[ETH_ALEN];
 
 	os_memset(&params, 0, sizeof(params));
 	params.freq = NAN_USD_DEFAULT_FREQ;
@@ -13064,6 +13372,58 @@ static int wpas_ctrl_nan_subscribe(struct wpa_supplicant *wpa_s, char *cmd,
 			continue;
 		}
 
+		if (os_strncmp(token, "ingress_distance_cm=", 20) == 0) {
+			int val = atoi(token + 20);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ingress_distance_cm: %s",
+					   token);
+				goto fail;
+			}
+			params.ingress_distance_cm = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "egress_distance_cm=", 19) == 0) {
+			int val = atoi(token + 19);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid egress_distance_cm: %s",
+					   token);
+				goto fail;
+			}
+			params.egress_distance_cm = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_interval_ms=", 20) == 0) {
+			int val = atoi(token + 20);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_interval_ms: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_interval_ms = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_indication_type=", 24) == 0) {
+			int val = atoi(token + 24);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_indication_type: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_indication_type = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
 		if (os_strcmp(token, "sync=1") == 0) {
 			params.sync = true;
 			continue;
@@ -13109,6 +13469,67 @@ static int wpas_ctrl_nan_subscribe(struct wpa_supplicant *wpa_s, char *cmd,
 			continue;
 		}
 
+		if (os_strncmp(token, "forced_addr=", 12) == 0) {
+			if (hwaddr_aton(token + 12, forced_addr)) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid forced_addr");
+				goto fail;
+			}
+			params.forced_addr = forced_addr;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_freq=", 13) == 0) {
+			int val = atoi(token + 13);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_freq: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_freq = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_channel=", 16) == 0) {
+			int val = atoi(token + 16);
+			if (val < 0 || val > 255) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_channel: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_channel = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_op_class=", 17) == 0) {
+			int val = atoi(token + 17);
+			if (val < 0 || val > 255) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_op_class: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_op_class = val;
+			params.proximity_ranging = true;
+			continue;
+		}
+
+		if (os_strncmp(token, "ranging_bw=", 11) == 0) {
+			int val = atoi(token + 11);
+			if (val < 0) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid ranging_bw: %s",
+					   token);
+				goto fail;
+			}
+			params.ranging_bw = val;
+			params.proximity_ranging = true;
+			continue;
+		}
 		wpa_printf(MSG_INFO,
 			   "CTRL: Invalid NAN_SUBSCRIBE parameter: %s",
 			   token);
@@ -13116,7 +13537,7 @@ static int wpas_ctrl_nan_subscribe(struct wpa_supplicant *wpa_s, char *cmd,
 	}
 
 	subscribe_id = wpas_nan_subscribe(wpa_s, service_name,
-				          srv_proto_type, ssi,
+					  srv_proto_type, ssi,
 					  &params, p2p);
 	if (subscribe_id > 0)
 		ret = os_snprintf(buf, buflen, "%d", subscribe_id);
@@ -13186,6 +13607,8 @@ static int wpas_ctrl_nan_transmit(struct wpa_supplicant *wpa_s, char *cmd)
 	struct wpabuf *ssi = NULL;
 	u8 peer_addr[ETH_ALEN];
 	int ret = -1;
+	u32 cookie = 0;
+	u32 *cookie_ptr = NULL;
 
 	os_memset(peer_addr, 0, ETH_ALEN);
 
@@ -13211,6 +13634,19 @@ static int wpas_ctrl_nan_transmit(struct wpa_supplicant *wpa_s, char *cmd)
 			continue;
 		}
 
+		if (os_strncmp(token, "cookie=", 7) == 0) {
+			cookie = strtoul(token + 7, NULL, 0);
+			if (!cookie) {
+				wpa_printf(MSG_INFO,
+					   "CTRL: Invalid cookie value: %s",
+					   token + 7);
+				goto fail;
+			}
+
+			cookie_ptr = &cookie;
+			continue;
+		}
+
 		wpa_printf(MSG_INFO,
 			   "CTRL: Invalid NAN_TRANSMIT parameter: %s",
 			   token);
@@ -13230,7 +13666,7 @@ static int wpas_ctrl_nan_transmit(struct wpa_supplicant *wpa_s, char *cmd)
 	}
 
 	ret = wpas_nan_transmit(wpa_s, handle, ssi, NULL, peer_addr,
-				req_instance_id);
+				req_instance_id, cookie_ptr);
 fail:
 	wpabuf_free(ssi);
 	return ret;
@@ -14105,6 +14541,8 @@ char * wpa_supplicant_ctrl_iface_process(struct wpa_supplicant *wpa_s,
 	} else if (os_strncmp(buf, "TEST_RSNXE_DATA ", 16) == 0) {
 		if (wpas_ctrl_test_rsnxe_data(wpa_s, buf + 16) < 0)
 			reply_len = -1;
+	} else if (os_strcmp(buf, "GET_TK") == 0) {
+		reply_len = wpas_ctrl_iface_get_tk(wpa_s, reply, reply_size);
 #endif /* CONFIG_TESTING_OPTIONS */
 	} else if (os_strncmp(buf, "VENDOR_ELEM_ADD ", 16) == 0) {
 		if (wpas_ctrl_vendor_elem_add(wpa_s, buf + 16) < 0)
@@ -14292,7 +14730,7 @@ char * wpa_supplicant_ctrl_iface_process(struct wpa_supplicant *wpa_s,
 			reply_len = -1;
 #endif /* CONFIG_DPP3 */
 #endif /* CONFIG_DPP */
-#if defined (CONFIG_NAN_USD) || defined (CONFIG_NAN)
+#if defined(CONFIG_NAN) || defined(CONFIG_NAN_USD)
 	} else if (os_strncmp(buf, "NAN_PUBLISH ", 12) == 0) {
 		reply_len = wpas_ctrl_nan_publish(wpa_s, buf + 12, reply,
 						  reply_size);
@@ -14322,7 +14760,7 @@ char * wpa_supplicant_ctrl_iface_process(struct wpa_supplicant *wpa_s,
 			reply_len = -1;
 	} else if (os_strcmp(buf, "NAN_FLUSH") == 0) {
 		wpas_nan_de_flush(wpa_s);
-#endif /* CONFIG_NAN_USD || CONFIG_NAN */
+#endif /* CONFIG_NAN || CONFIG_NAN_USD */
 #ifdef CONFIG_PASN
 	} else if (os_strncmp(buf, "PASN_START ", 11) == 0) {
 		if (wpas_ctrl_iface_pasn_start(wpa_s, buf + 11) < 0)
@@ -14343,6 +14781,8 @@ char * wpa_supplicant_ctrl_iface_process(struct wpa_supplicant *wpa_s,
 			reply_len = -1;
 	} else if (os_strcmp(buf, "PR_CLEAR_DIK_CONTEXT") == 0) {
 		wpas_pr_clear_dev_iks(wpa_s);
+	} else if (os_strcmp(buf, "PR_RANGING_ABORT") == 0) {
+		wpas_pr_abort_ranging(wpa_s);
 #endif /* CONFIG_PR */
 #ifdef CONFIG_TESTING_OPTIONS
 	} else if (os_strncmp(buf, "PASN_DRIVER ", 12) == 0) {
@@ -14404,17 +14844,22 @@ char * wpa_supplicant_ctrl_iface_process(struct wpa_supplicant *wpa_s,
 	} else if (os_strncmp(buf, "NAN_NDP_RESPONSE ", 17) == 0) {
 		if (wpas_nan_ndp_response(wpa_s, buf + 17) < 0)
 			reply_len = -1;
-	} else if (os_strncmp(buf, "NAN_NDP_TERMINATE ", 17) == 0) {
-		if (wpas_nan_ndp_terminate(wpa_s, buf + 17) < 0)
+	} else if (os_strncmp(buf, "NAN_NDP_TERMINATE ", 18) == 0) {
+		if (wpas_nan_ndp_terminate(wpa_s, buf + 18) < 0)
 			reply_len = -1;
 	} else if (os_strncmp(buf, "NAN_PEER_INFO ", 14) == 0) {
 		reply_len = wpas_nan_peer_info(wpa_s, buf + 14, reply,
 					       reply_size);
+	} else if (os_strcmp(buf, "NAN_STATUS") == 0) {
+		reply_len = wpas_nan_status(wpa_s, reply, reply_size);
 	} else if (os_strncmp(buf, "NAN_BOOTSTRAP ", 14) == 0) {
 		if (wpas_nan_bootstrap_request(wpa_s, buf + 14) < 0)
 			reply_len = -1;
 	} else if (os_strncmp(buf, "NAN_BOOTSTRAP_RESET ", 20) == 0) {
 		if (wpas_nan_bootstrap_reset(wpa_s, buf + 20) < 0)
+			reply_len = -1;
+	} else if (os_strncmp(buf, "NAN_RANGE ", 10) == 0) {
+		if (wpas_nan_range(wpa_s, buf + 10) < 0)
 			reply_len = -1;
 #ifdef CONFIG_PASN
 	} else if (os_strncmp(buf, "NAN_PAIR ", 9) == 0) {
@@ -14448,11 +14893,12 @@ static int wpa_supplicant_global_iface_add(struct wpa_global *global,
 	struct wpa_supplicant *wpa_s;
 	unsigned int create_iface = 0;
 	u8 mac_addr[ETH_ALEN];
+	const u8 *addr_ptr = NULL;
 	enum wpa_driver_if_type type = WPA_IF_STATION;
 
 	/*
 	 * <ifname>TAB<confname>TAB<driver>TAB<ctrl_interface>TAB<driver_param>
-	 * TAB<bridge_ifname>[TAB<create>[TAB<interface_type>]]
+	 * TAB<bridge_ifname>[TAB<create>[TAB<interface_type>][TAB<addr>]]
 	 */
 	wpa_printf(MSG_DEBUG, "CTRL_IFACE GLOBAL INTERFACE_ADD '%s'", cmd);
 
@@ -14525,13 +14971,17 @@ static int wpa_supplicant_global_iface_add(struct wpa_global *global,
 			if (!pos)
 				break;
 
+			extra = os_strchr(pos, '\t');
+			if (extra)
+				*extra++ = '\0';
+
 			if (os_strcmp(pos, "sta") == 0) {
 				type = WPA_IF_STATION;
 			} else if (os_strcmp(pos, "ap") == 0) {
 				type = WPA_IF_AP_BSS;
 			} else if (os_strcmp(pos, "nan") == 0) {
 				type = WPA_IF_NAN;
-				iface.nan_mgmt = 1;
+				iface.nan_mgmt = true;
 			} else if (os_strcmp(pos, "nan_data") == 0) {
 				type = WPA_IF_NAN_DATA;
 				iface.nan_data = true;
@@ -14541,6 +14991,19 @@ static int wpa_supplicant_global_iface_add(struct wpa_global *global,
 					   pos);
 				return -1;
 			}
+
+			pos = extra;
+			if (!pos || !pos[0])
+				break;
+
+			if (hwaddr_aton(pos, mac_addr)) {
+				wpa_printf(MSG_DEBUG,
+					   "INTERFACE_ADD invalid MAC address: '%s'",
+					   pos);
+				return -1;
+			}
+
+			addr_ptr = mac_addr;
 		} else {
 			wpa_printf(MSG_DEBUG,
 				   "INTERFACE_ADD unsupported extra parameter: '%s'",
@@ -14555,7 +15018,7 @@ static int wpa_supplicant_global_iface_add(struct wpa_global *global,
 		if (!global->ifaces)
 			return -1;
 		if (wpa_drv_if_add(global->ifaces, type, iface.ifname,
-				   NULL, NULL, NULL, mac_addr, NULL) < 0) {
+				   addr_ptr, NULL, NULL, mac_addr, NULL) < 0) {
 			wpa_printf(MSG_ERROR,
 				   "CTRL_IFACE interface creation failed");
 			return -1;

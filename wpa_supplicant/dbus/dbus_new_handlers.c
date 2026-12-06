@@ -942,7 +942,7 @@ DBusMessage * wpas_dbus_handler_remove_interface(DBusMessage *message,
 	struct wpa_supplicant *wpa_s;
 	char *path;
 	DBusMessage *reply = NULL;
-	bool delete_iface;
+	char *delete_iface = NULL;
 
 	dbus_message_get_args(message, NULL, DBUS_TYPE_OBJECT_PATH, &path,
 			      DBUS_TYPE_INVALID);
@@ -952,7 +952,11 @@ DBusMessage * wpas_dbus_handler_remove_interface(DBusMessage *message,
 		reply = wpas_dbus_error_iface_unknown(message);
 		goto out;
 	}
-	delete_iface = wpa_s->added_vif;
+	if (wpa_s->added_vif) {
+		/* Keep a local copy of wpa_s->ifname since wpa_s is going to be
+		 * freed before we need the interface name. */
+		delete_iface = os_strdup(wpa_s->ifname);
+	}
 	if (wpa_supplicant_remove_iface(global, wpa_s, 0)) {
 		reply = wpas_dbus_error_unknown_error(
 			message,
@@ -962,11 +966,11 @@ DBusMessage * wpas_dbus_handler_remove_interface(DBusMessage *message,
 
 	if (delete_iface) {
 		wpa_printf(MSG_DEBUG, "%s[dbus]: deleting the interface '%s'",
-			   __func__, wpa_s->ifname);
+			   __func__, delete_iface);
 		/* wpa_supplicant does not create multi-BSS AP, so collapse to
 		 * WPA_IF_STATION to avoid unwanted clean up in the driver. */
 		if (wpa_drv_if_remove(global->ifaces, WPA_IF_STATION,
-				      wpa_s->ifname)) {
+				      delete_iface)) {
 			reply = wpas_dbus_error_unknown_error(
 				message,
 				"wpa_supplicant couldn't delete this interface.");
@@ -974,6 +978,7 @@ DBusMessage * wpas_dbus_handler_remove_interface(DBusMessage *message,
 	}
 
 out:
+	os_free(delete_iface);
 	return reply;
 }
 
@@ -3440,7 +3445,8 @@ dbus_bool_t wpas_dbus_getter_capabilities(
 #endif /* CONFIG_WPS */
 
 #ifdef CONFIG_SAE
-		if ((capa.key_mgmt & WPA_DRIVER_CAPA_KEY_MGMT_SAE) &&
+		if (((capa.key_mgmt & WPA_DRIVER_CAPA_KEY_MGMT_SAE) ||
+		     (capa.flags & WPA_DRIVER_FLAGS_SAE)) &&
 		    !wpa_dbus_dict_string_array_add_element(&iter_array, "sae"))
 			goto nomem;
 #endif /* CONFIG_SAE */
@@ -6594,7 +6600,7 @@ DBusMessage * wpas_dbus_handler_nan_publish(DBusMessage *message,
 			reply = wpas_dbus_error_invalid_args(message,
 							     entry.key);
 			wpa_dbus_dict_entry_clear(&entry);
-			goto fail;
+			goto out;
 		}
 	}
 
@@ -6723,7 +6729,7 @@ DBusMessage * wpas_dbus_handler_nan_update_publish(DBusMessage *message,
 	if (publish_id < 0)
 		goto fail;
 
-	if (nan_de_update_publish(wpa_s->nan_de, publish_id, ssi) < 0)
+	if (nan_de_update_publish(wpa_s->nan_de, publish_id, ssi, NULL) < 0)
 		reply = wpas_dbus_error_unknown_error(
 			message, "error updating NAN USD publish ssi");
 
@@ -6863,7 +6869,7 @@ DBusMessage * wpas_dbus_handler_nan_subscribe(DBusMessage *message,
 			reply = wpas_dbus_error_invalid_args(message,
 							     entry.key);
 			wpa_dbus_dict_entry_clear(&entry);
-			goto fail;
+			goto out;
 		}
 	}
 
@@ -7028,7 +7034,7 @@ DBusMessage * wpas_dbus_handler_nan_transmit(DBusMessage *message,
 			reply = wpas_dbus_error_invalid_args(message,
 							     entry.key);
 			wpa_dbus_dict_entry_clear(&entry);
-			goto fail;
+			goto out;
 		}
 	}
 
@@ -7036,7 +7042,7 @@ DBusMessage * wpas_dbus_handler_nan_transmit(DBusMessage *message,
 		goto fail;
 
 	if (wpas_nan_transmit(wpa_s, handle, ssi, NULL, peer_addr,
-			      req_instance_id) < 0)
+			      req_instance_id, NULL) < 0)
 		reply = wpas_dbus_error_unknown_error(
 			message, "failed to transmit follow-up");
 out:

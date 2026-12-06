@@ -747,6 +747,10 @@ void p2p_check_pref_chan(struct p2p_data *p2p, int go,
 		p2p_is_peer_6ghz_capab(p2p, dev->info.p2p_device_addr);
 	i = 0;
 	while (i < size) {
+		bool is_dfs_freq;
+
+		is_dfs_freq = p2p->cfg->is_p2p_dfs_chan(
+			p2p->cfg->cb_ctx, p2p->pref_freq_list[i].freq, 0, 0);
 		if (p2p_freq_to_channel(p2p->pref_freq_list[i].freq,
 					&op_class, &op_channel) < 0 ||
 		    (!p2p_channels_includes(&p2p->cfg->channels,
@@ -754,7 +758,10 @@ void p2p_check_pref_chan(struct p2p_data *p2p, int go,
 		     (go || !p2p_channels_includes(&p2p->cfg->cli_channels,
 						   op_class, op_channel))) ||
 		    (is_6ghz_freq(p2p->pref_freq_list[i].freq) &&
-		     !is_6ghz_capab)) {
+		     !is_6ghz_capab) ||
+		    (is_dfs_freq &&
+		     !is_dfs_freq_allowed(p2p, go,
+					  p2p->pref_freq_list[i].freq))) {
 			p2p_dbg(p2p,
 				"Ignore local driver frequency preference %u MHz since it is not acceptable for P2P use (go=%d)",
 				p2p->pref_freq_list[i].freq, go);
@@ -785,12 +792,22 @@ void p2p_check_pref_chan(struct p2p_data *p2p, int go,
 		size, txt);
 
 	/*
-	 * Check if peer's preference of operating channel is in
-	 * our preferred channel list.
+	 * Check if peer's preference of operating channel is in our preferred
+	 * channel list. When local device is GO and assisted DFS is active,
+	 * also treat the locally connected DFS frequency as a match candidate.
+	 * The loop scans pref_freq_list[] from the highest to the lowest driver
+	 * priority and breaks on the first allowed match, so the DFS channel
+	 * wins over the peer's oper_freq only when the driver ranks it at a
+	 * lower index (higher preference). If the peer's channel appears first
+	 * in the list it wins instead, which is correct because the driver
+	 * explicitly prefers it over the DFS channel in that case.
 	 */
 	for (i = 0; i < size; i++) {
-		if (p2p->pref_freq_list[i].freq ==
-		    (unsigned int) dev->oper_freq &&
+		if ((p2p->pref_freq_list[i].freq ==
+		     (unsigned int) dev->oper_freq ||
+		     (go && p2p->dfs_ap_connected &&
+		      p2p->pref_freq_list[i].freq ==
+		      (unsigned int) p2p->sta_connected_freq)) &&
 		    p2p_pref_freq_allowed(&p2p->pref_freq_list[i], go))
 			break;
 	}

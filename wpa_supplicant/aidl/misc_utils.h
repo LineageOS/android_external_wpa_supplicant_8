@@ -11,7 +11,11 @@
 
 #include <android-base/file.h>
 #include <fcntl.h>
+#include <iomanip>
 #include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
 
 #include <aidl/android/hardware/wifi/supplicant/SupplicantStatusCode.h>
 
@@ -89,6 +93,31 @@ inline ndk::ScopedAStatus createStatusWithMsg(
 // Creates an std::string from a char*, which could be null
 inline std::string charBufToString(const char* buf) {
 	return buf ? std::string(buf) : "";
+}
+
+// Converts byte array to hex string.
+inline std::string bytesToHexString(const uint8_t* data, size_t len)
+{
+	if (!data || len == 0) {
+		return "";
+	}
+	std::stringstream ss;
+	ss << std::hex << std::setfill('0');
+	for (size_t i = 0; i < len; ++i) {
+		ss << std::setw(2) << static_cast<int>(data[i]);
+	}
+	return ss.str();
+}
+
+// Converts vector of bytes to hex string.
+inline std::string vectorToHexString(const std::vector<uint8_t>& input)
+{
+	return bytesToHexString(input.data(), input.size());
+}
+
+inline std::string bytesToHexString(const std::vector<uint8_t>& input)
+{
+	return bytesToHexString(input.data(), input.size());
 }
 
 inline std::stringstream& serializePmkCacheEntry(

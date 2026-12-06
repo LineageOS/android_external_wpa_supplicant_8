@@ -22,9 +22,16 @@ extern "C"
 #include "utils/common.h"
 #include "utils/includes.h"
 #include "wpa_supplicant_i.h"
+#include "common/ieee802_11_common.h"
 }
 
 using aidl::android::system::wifi::mainline_supplicant::BnSupplicantNanIface;
+
+namespace aidl {
+namespace android {
+namespace system {
+namespace wifi {
+namespace mainline_supplicant {
 
 class NanIface : public BnSupplicantNanIface
 {
@@ -189,5 +196,11 @@ private:
 	bool match_expiration_indication_;
 	bool followup_received_indication_;
 };
+
+}  // namespace mainline_supplicant
+}  // namespace wifi
+}  // namespace system
+}  // namespace android
+}  // namespace aidl
 
 #endif	// SUPPLICANT_NAN_IFACE_H

@@ -18,6 +18,7 @@
 #include "ap_drv_ops.h"
 #include "wpa_auth.h"
 #include "dpp_hostapd.h"
+#include "robust_av.h"
 #include "ieee802_11.h"
 
 
@@ -1115,7 +1116,7 @@ u8 * hostapd_eid_rsnxe(struct hostapd_data *hapd, u8 *eid, size_t len)
 {
 	u8 *pos = eid;
 	bool sae_pk = false;
-	u32 capab = 0, tmp;
+	u64 capab = 0, tmp;
 	size_t flen;
 
 	if (!(hapd->conf->wpa & WPA_PROTO_RSN))
@@ -1153,6 +1154,26 @@ u8 * hostapd_eid_rsnxe(struct hostapd_data *hapd, u8 *eid, size_t len)
 	if ((hapd->iface->drv_flags2 & WPA_DRIVER_FLAGS2_SPP_AMSDU) &&
 	    hapd->conf->spp_amsdu)
 		capab |= BIT(WLAN_RSNX_CAPAB_SPP_A_MSDU);
+#ifdef CONFIG_ENC_ASSOC
+	/* Per IEEE 802.11bi/D4.0, 12.16.7 (PMKSA caching privacy)
+	 * a STA that sets the PMKSA Caching Privacy Support
+	 * field in the RSNXE to 1 shall set the (Re)Association
+	 * Frame Encryption Support field in the RSNXE to 1.
+	 */
+	if ((hapd->iface->drv_flags2 &
+	     WPA_DRIVER_FLAGS2_ASSOCIATION_FRAME_ENCRYPTION) &&
+	    (hapd->conf->assoc_frame_encryption ||
+	    hapd->conf->pmksa_caching_privacy))
+		capab |= BIT(WLAN_RSNX_CAPAB_ASSOC_FRAME_ENCRYPTION);
+	if (hapd->conf->wpa_key_mgmt & WPA_KEY_MGMT_EPPKE)
+		capab |= BIT(WLAN_RSNX_CAPAB_KEK_IN_PASN);
+	if (hapd->conf->pmksa_caching_privacy)
+		capab |= BIT(WLAN_RSNX_CAPAB_PMKSA_CACHING_PRIVACY);
+	if (hapd->conf->eap_using_authentication_frames)
+		capab |= BIT(WLAN_RSNX_CAPAB_802_1X_IN_AUTH_FRAMES);
+	if (hapd->conf->eppke_unauth)
+		capab |= BIT_ULL(WLAN_RSNX_CAPAB_UNAUTH_EPPKE);
+#endif /* CONFIG_ENC_ASSOC */
 
 	if (!capab)
 		return eid; /* no supported extended RSN capabilities */
@@ -1246,8 +1267,8 @@ struct sta_info * hostapd_ml_get_assoc_sta(struct hostapd_data *hapd,
 bool hostapd_get_ht_vht_twt_responder(struct hostapd_data *hapd)
 {
 	return hapd->iconf->ht_vht_twt_responder &&
-		((hapd->iconf->ieee80211n && !hapd->conf->disable_11n) ||
-		 (hapd->iconf->ieee80211ac && !hapd->conf->disable_11ac)) &&
+		(hostapd_is_ht_enabled(hapd) ||
+		 hostapd_is_vht_enabled(hapd)) &&
 		(hapd->iface->drv_flags2 &
 		 WPA_DRIVER_FLAGS2_HT_VHT_TWT_RESPONDER);
 }
@@ -1287,6 +1308,9 @@ void hostapd_wfa_capab(struct hostapd_data *hapd, struct sta_info *sta,
 	capab_len = *pos++;
 	if (capab_len > end - pos)
 		return;
+
+	hostapd_update_dscp_policy_capability(hapd, sta, pos, capab_len);
+
 	pos += capab_len; /* skip the Capabilities field */
 
 	/* Wi-Fi Alliance Capabilities attributes use a header that is similar
@@ -1294,4 +1318,47 @@ void hostapd_wfa_capab(struct hostapd_data *hapd, struct sta_info *sta,
 	gen_capa = get_ie(pos, end - pos, WFA_CAPA_ATTR_GENERATIONAL_CAPAB);
 	if (gen_capa)
 		hostapd_wfa_gen_capab(hapd, sta, gen_capa + 2, gen_capa[1]);
+}
+
+
+u8 hostapd_eid_wfa_capab_len(struct hostapd_data *hapd)
+{
+	u8 buf[257], *pos = buf;
+
+	pos = hostapd_eid_wfa_capab(hapd, NULL, pos);
+	return pos - buf;
+}
+
+
+u8 * hostapd_eid_wfa_capab(struct hostapd_data *hapd, struct sta_info *sta,
+			   u8 *eid)
+{
+	u8 *len;
+	u8 capab = 0;
+
+#ifdef CONFIG_ROBUST_AV
+	if (hapd->conf->enable_dscp_policy_capa &&
+	    ap_pmf_enabled(hapd->conf) &&
+	    (!sta || (sta->flags & WLAN_STA_DSCP_POLICY)))
+		capab |= WFA_CAPA_QM_DSCP_POLICY | WFA_CAPA_QM_UNSOLIC_DSCP;
+#endif /* CONFIG_ROBUST_AV */
+
+	if (!capab)
+		return eid;
+
+	/* Wi-Fi Alliance Capabilities element */
+	*eid++ = WLAN_EID_VENDOR_SPECIFIC;
+	len = eid++;
+	WPA_PUT_BE24(eid, OUI_WFA);
+	eid += 3;
+	*eid++ = WFA_CAPA_OUI_TYPE;
+
+	*eid++ = 1; /* Capabilities Length */
+	*eid++ = capab; /* Capabilities */
+
+	/* Followed by optional Attributes */
+
+	*len = eid - len - 1;
+
+	return eid;
 }

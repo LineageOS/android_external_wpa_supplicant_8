@@ -46,6 +46,7 @@
 #define DEFAULT_DISASSOC_IMMINENT_RSSI_THRESHOLD -75
 #define DEFAULT_OCE_SUPPORT OCE_STA
 #define DEFAULT_EXTENDED_KEY_ID 0
+#define DEFAULT_NAN_RANGING_SUPPORTED 0
 #define DEFAULT_BTM_OFFLOAD 0
 #define DEFAULT_SCAN_RES_VALID_FOR_CONNECT 5
 #define DEFAULT_MLD_CONNECT_BAND_PREF MLD_CONNECT_BAND_PREF_AUTO
@@ -925,6 +926,15 @@ struct wpa_config {
 	bool p2p_twt_power_mgmt;
 	bool p2p_chan_switch_req_enable;
 	int p2p_reg_info;
+
+	/**
+	 * p2p_assisted_dfs_chan_enable - Enable DFS channels for assisted DFS
+	 *
+	 * Enables DFS channels for AP assisted P2P DFS operations when the
+	 * underlying driver provides assisted P2P DFS support.
+	 * By default: 0 (disabled)
+	 */
+	bool p2p_assisted_dfs_chan_enable;
 
 	struct wpabuf *wps_vendor_ext_m1;
 
@@ -1876,6 +1886,21 @@ struct wpa_config {
 	enum wpas_rsn_overriding rsn_overriding;
 
 #ifdef CONFIG_PASN
+	/**
+	 * pasn_groups - Preference list of enabled groups for PASN
+	 *
+	 * As per IEEE Std 802.11-2024, 12.13.1, both STAs must have at least
+	 * one cyclic group in common from the dot11RSNAConfigDLCGroupTable for
+	 * ephemeral key exchange. For interoperability, a STA shall support
+	 * group 19 (ECC group defined over a 256-bit prime order field), which
+	 * is used as the default if this parameter is not set. Only suitable
+	 * ECC groups (e.g., 19, 20, 21) are accepted.
+	 *
+	 * If a per-network parameter is configured, it is used. If not, this
+	 * global parameter is used. If neither is set, group 19 is used.
+	 */
+	int *pasn_groups;
+
 #ifdef CONFIG_TESTING_OPTIONS
 	/*
 	 * Normally, KDK should be derived if and only if both sides support
@@ -1899,9 +1924,9 @@ struct wpa_config {
 	}  mld_connect_band_pref;
 
 	u8 mld_connect_bssid_pref[ETH_ALEN];
+#endif /* CONFIG_TESTING_OPTIONS */
 
 	int mld_force_single_link;
-#endif /* CONFIG_TESTING_OPTIONS */
 
 	/* Cipher version type */
 	int dik_cipher;
@@ -1977,6 +2002,19 @@ struct wpa_config {
 	 * configuration file.
 	 */
 	int use_priv_cmd_mbo_cell_status;
+	/**
+	 * nan_ranging_supported - Whether NAN ranging is supported
+	 *
+	 * 0: NAN ranging is not supported (default)
+	 * 1: NAN ranging is supported
+	 *
+	 * When enabled, wpa_supplicant performs NAN ranging negotiation (schedule
+	 * and channel parameters) during Aware discovery and coordinates peer
+	 * measurement setup. Requires driver support for Peer Measurement (PMSR).
+	 * In future implementation with ranging offload, this parameter will be
+	 * a no-op and active only for non-offload Supplicant based ranging.
+	 */
+	int nan_ranging_supported;
 };
 
 

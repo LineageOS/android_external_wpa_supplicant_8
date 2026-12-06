@@ -854,6 +854,12 @@ wpa_bss_update(struct wpa_supplicant *wpa_s, struct wpa_bss *bss,
 		bool update_current_bss = wpa_s->current_bss == bss;
 		bool update_ml_probe_bss = wpa_s->ml_connect_probe_bss == bss;
 		int update_link_bss = -1;
+#ifdef CONFIG_WNM
+		bool update_wnm_target = wpa_s->wnm_target_bss == bss;
+#endif /* CONFIG_WNM */
+#ifdef CONFIG_INTERWORKING
+		bool update_interworking = wpa_s->interworking_gas_bss == bss;
+#endif /* CONFIG_INTERWORKING */
 
 		for (j = 0; j < MAX_NUM_MLD_LINKS; j++) {
 			if (wpa_s->links[j].bss == bss) {
@@ -884,6 +890,15 @@ wpa_bss_update(struct wpa_supplicant *wpa_s, struct wpa_bss *bss,
 
 			if (update_link_bss >= 0)
 				wpa_s->links[update_link_bss].bss = nbss;
+
+#ifdef CONFIG_WNM
+			if (update_wnm_target)
+				wpa_s->wnm_target_bss = nbss;
+#endif /* CONFIG_WNM */
+#ifdef CONFIG_INTERWORKING
+			if (update_interworking)
+				wpa_s->interworking_gas_bss = nbss;
+#endif /* CONFIG_INTERWORKING */
 
 			if (cwork)
 				wpa_bss_update_pending_connect(cwork, nbss);
@@ -1782,6 +1797,20 @@ wpa_bss_validate_rsne_ml(struct wpa_supplicant *wpa_s, struct wpa_ssid *ssid,
 }
 
 
+/*
+ * SME-based association with an AP MLD requires the driver to have a
+ * sufficiently recent scan entry for every requested link. With nl80211-based
+ * drivers, cfg80211 rejects the association if the BSS entry for any link is
+ * older than 30 seconds (IEEE80211_SCAN_RESULT_EXPIRE). Since the BSS table in
+ * wpa_supplicant keeps entries considerably longer than that
+ * (bss_expiration_age, 180 seconds by default) and does not refresh entries for
+ * the links of the current AP MLD while associated, consider an affiliated link
+ * with an older scan entry to be missing so that an ML probe request gets used
+ * to refresh the information before association. Leave some margin below the
+ * kernel limit to cover the time needed for authentication.
+ */
+#define WPA_BSS_ML_LINK_FRESH_AGE 25 /* seconds */
+
 /**
  * wpa_bss_get_usable_links - Retrieve the usable links of the AP MLD
  * @wpa_s: Pointer to wpa_supplicant data
@@ -1797,12 +1826,15 @@ u16 wpa_bss_get_usable_links(struct wpa_supplicant *wpa_s, struct wpa_bss *bss,
 			     struct wpa_ssid *ssid, u16 *missing_links)
 {
 	struct wpa_ie_data rsne;
+	struct os_reltime now;
 	int rsne_type;
 	u16 usable_links = 0;
 	u8 link_id;
 
 	if (!bss->valid_links)
 		return 0;
+
+	os_get_reltime(&now);
 
 	rsne_type = -1;
 	os_memset(&rsne, 0, sizeof(rsne));
@@ -1831,6 +1863,17 @@ u16 wpa_bss_get_usable_links(struct wpa_supplicant *wpa_s, struct wpa_bss *bss,
 						      bss->mld_links[link_id].bssid);
 
 		if (!neigh_bss) {
+			if (missing_links)
+				*missing_links |= BIT(link_id);
+			continue;
+		}
+
+		if (os_reltime_expired(&now, &neigh_bss->last_update,
+				       WPA_BSS_ML_LINK_FRESH_AGE)) {
+			wpa_dbg(wpa_s, MSG_DEBUG,
+				"MLD: Scan entry for neighbor " MACSTR
+				" is too old for association; consider link %u missing",
+				MAC2STR(neigh_bss->bssid), link_id);
 			if (missing_links)
 				*missing_links |= BIT(link_id);
 			continue;
@@ -2001,18 +2044,24 @@ void wpa_bss_parse_basic_ml_element(struct wpa_supplicant *wpa_s,
 
 	/* Link ID Info, BSS Parameters Change Count (see control/control_mask)
 	 */
-	link_id = ml_basic_common_info->variable[0] & EHT_ML_LINK_ID_MSK;
 	pos = 1 + 1;
 
 	/* Medium Synchronization Delay Information */
 	if (le_to_host16(eht_ml->ml_control) &
-	    BASIC_MULTI_LINK_CTRL_PRES_MSD_INFO)
+	    BASIC_MULTI_LINK_CTRL_PRES_MSD_INFO) {
+		if (ml_basic_common_info->len <
+		    sizeof(*ml_basic_common_info) + pos + 2)
+			goto out;
 		pos += 2;
+	}
 
 	/* EML Capabilities */
 	bss->eml_capa = 0;
 	if (le_to_host16(eht_ml->ml_control) &
 	    BASIC_MULTI_LINK_CTRL_PRES_EML_CAPA) {
+		if (ml_basic_common_info->len <
+		    sizeof(*ml_basic_common_info) + pos + 2)
+			goto out;
 		bss->eml_capa =
 			WPA_GET_LE16(&ml_basic_common_info->variable[pos]);
 		pos += 2;
@@ -2020,6 +2069,8 @@ void wpa_bss_parse_basic_ml_element(struct wpa_supplicant *wpa_s,
 
 	/* MLD Capabilities And Operations (always present, see
 	 * control/control_mask) */
+	if (ml_basic_common_info->len < sizeof(*ml_basic_common_info) + pos + 2)
+		goto out;
 	bss->mld_capa = WPA_GET_LE16(&ml_basic_common_info->variable[pos]);
 	pos += 2;
 
@@ -2055,6 +2106,11 @@ void wpa_bss_parse_basic_ml_element(struct wpa_supplicant *wpa_s,
 		goto out;
 
 	link_id = ml_basic_common_info->variable[0] & EHT_ML_LINK_ID_MSK;
+	if (link_id >= MAX_NUM_MLD_LINKS) {
+		wpa_printf(MSG_DEBUG, "MLD: Invalid link ID %u in Basic MLE",
+			   link_id);
+		goto out;
+	}
 
 	os_memcpy(bss->mld_addr, ml_basic_common_info->mld_addr, ETH_ALEN);
 
@@ -2220,6 +2276,8 @@ u16 wpa_bss_parse_reconf_ml_element(struct wpa_supplicant *wpa_s,
 			break;
 		}
 
+		if ((size_t) num_frag_subelems * 2 > len)
+			goto out;
 		len -= num_frag_subelems * 2;
 
 		if (2 + sub_elem_len > len) {
@@ -2238,7 +2296,8 @@ u16 wpa_bss_parse_reconf_ml_element(struct wpa_supplicant *wpa_s,
 			u8 link_id;
 
 			link_id = control & EHT_PER_STA_RECONF_CTRL_LINK_ID_MSK;
-			removed_links |= BIT(link_id);
+			if (link_id < MAX_NUM_MLD_LINKS)
+				removed_links |= BIT(link_id);
 		}
 
 		pos += 2 + sub_elem_len;

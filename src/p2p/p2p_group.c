@@ -653,7 +653,7 @@ int p2p_group_notif_assoc(struct p2p_group *group, struct sta_info *sta,
 	int ht = sta->ht_capabilities ? 1 : 0;
 	int vht = sta->vht_capabilities ? 1 : 0;
 	int he = sta->he_capab ? 1 : 0;
-	int bw = CHAN_WIDTH_20;
+	enum chan_width bw = CHAN_WIDTH_20;
 
 	if (ht && (sta->ht_capabilities->ht_capabilities_info & HT_CAP_INFO_SUPP_CHANNEL_WIDTH_SET)) {
 		bw = CHAN_WIDTH_40;
@@ -669,6 +669,24 @@ int p2p_group_notif_assoc(struct p2p_group *group, struct sta_info *sta,
 		bw = CHAN_WIDTH_80;
 	}
 #endif
+
+	/*
+	 * Cap the client's bandwidth by the GO BSS operating bandwidth.
+	 * This prevents reporting client capability bandwidth to the framework
+	 * when it exceeds the actual channel width of the BSS.
+	 *
+	 * Use chan_width_to_mhz() for the comparison rather than comparing enum
+	 * values directly: enum chan_width is not numerically ordered by
+	 * bandwidth (60 GHz EDMG values 2160/4320/6480/8640 MHz were inserted
+	 * before CHAN_WIDTH_320 = 320 MHz), so a raw integer comparison would
+	 * produce incorrect results for those widths.
+	 */
+	if (group->cfg && group->cfg->get_oper_chan_width) {
+		enum chan_width max_bw =
+			group->cfg->get_oper_chan_width(group->cfg->cb_ctx);
+		if (chan_width_to_mhz(bw) > chan_width_to_mhz(max_bw))
+			bw = max_bw;
+	}
 
 	p2p_add_device(group->p2p, sta->addr, 0, NULL, 0, ie, len, 0);
 

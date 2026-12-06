@@ -23,6 +23,8 @@
 
 /* Subcommands */
 #define ANDROID_NL80211_SUBCMD_GET_PWRSTATS 1
+#define ANDROID_NL80211_SUBCMD_SET_STA_BEACON_CONFIG 2
+#define ANDROID_NL80211_SUBCMD_GET_STA_BEACON_CONFIG 3
 
 /**
  * @def WPOWER_STATS_MAX_CORES
@@ -57,11 +59,44 @@ typedef enum {
 
 
 /**
+ * @enum WIFI_STA_BEACON_CONFIG_ATTRIBUTE - Attributes used in the nested
+ * NL80211_ATTR_VENDOR_DATA for beacon configuration commands.
+ */
+typedef enum {
+    WIFI_STA_BEACON_CONFIG_ATTR_INVALID = 0,
+    /* Data Type: u32 (4 bytes).
+     * Description: The duration (in seconds) of continuous beacons loss
+     * before triggering disconnection.
+     */
+    WIFI_STA_BEACON_CONFIG_ATTR_MISS_TIMEOUT_SEC = 1,
+    WIFI_STA_BEACON_CONFIG_ATTR_MAX = 2
+} WIFI_STA_BEACON_CONFIG_ATTRIBUTE;
+
+/**
+ * Preamble type definitions for packed wifi_rate_info.rate_index:
+ * - WIFI_RATE_PREAMBLE_LEGACY (0): Legacy / backward compatibility mode (deprecated from 2026/08).
+ *   MUST NOT be used by new vendor implementations (use 1, 2, or 3 instead).
+ * - WIFI_RATE_PREAMBLE_CCK (1): CCK rate. rate_idx is encoded as (data rate in Mbps * 2) as per IEEE std.
+ * - WIFI_RATE_PREAMBLE_OFDM (2): OFDM rate. rate_idx is encoded as data rate in Mbps directly as per IEEE std.
+ * - WIFI_RATE_PREAMBLE_MCS (3): HT/VHT/HE/EHT and later rates. rate_idx is the MCS index directly.
+ */
+#define WIFI_RATE_PREAMBLE_LEGACY 0
+#define WIFI_RATE_PREAMBLE_CCK    1
+#define WIFI_RATE_PREAMBLE_OFDM   2
+#define WIFI_RATE_PREAMBLE_MCS    3 // HT/VHT/HE/EHT and later
+
+/* Packing/Unpacking helper macros for packed rate_index: [preamble:16][rateIdx:16] */
+#define WIFI_RATE_GET_PREAMBLE(rate_index) (((rate_index) >> 16) & 0xFFFF)
+#define WIFI_RATE_GET_IDX(rate_index)      ((rate_index) & 0xFFFF)
+#define WIFI_RATE_PACK(preamble, rate_idx) \
+	((((u32)(preamble) & 0xFFFF) << 16) | ((u32)(rate_idx) & 0xFFFF))
+
+/**
  * @struct wifi_rate_info - Single rate entry with core index and direction.
  * This structure is the element type for the top-level Flexible Array Member (FAM).
  */
 typedef struct {
-    u32 rate_index;     // Data rate index (CCK/OFDM, MCS)
+    u32 rate_index;     // Packed data rate index: [preamble:16][rate_idx:16]
     u32 band;           // Operating band (0: 2.4 GHz, 1: 5 GHz, etc.)
     u32 bw;             // Bandwidth (20, 40, 80 MHz, etc.)
     u32 nss;            // Number of spatial streams

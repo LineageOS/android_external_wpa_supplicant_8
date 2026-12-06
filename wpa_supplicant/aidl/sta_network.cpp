@@ -924,11 +924,13 @@ std::pair<IfaceType, ndk::ScopedAStatus> StaNetwork::getTypeInternal()
 ndk::ScopedAStatus StaNetwork::registerCallbackInternal(
 	const std::shared_ptr<ISupplicantStaNetworkCallback> &callback)
 {
+#ifndef SUPPLICANT_SERVICE_FUZZER
 	AidlManager *aidl_manager = AidlManager::getInstance();
 	if (!aidl_manager || aidl_manager->addStaNetworkCallbackAidlObject(
 				 ifname_, network_id_, callback)) {
 		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
 	}
+#endif
 	return ndk::ScopedAStatus::ok();
 }
 

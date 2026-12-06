@@ -313,11 +313,27 @@ SM_STATE(EAP, RECEIVED)
 	eapReqData = eapol_get_eapReqData(sm);
 	/* parse rxReq, rxSuccess, rxFailure, reqId, reqMethod */
 	eap_sm_parseEapReq(sm, eapReqData);
-	sm->num_rounds++;
-	if (!eapReqData || wpabuf_len(eapReqData) < 20)
-		sm->num_rounds_short++;
-	else
-		sm->num_rounds_short = 0;
+
+	/*
+	 * Only increment the round counters if:
+	 * 1. The request is not an EAP-Identity (i.e., it's a specific EAP
+	 *    method).
+	 * 2. Or, an EAP method has already been selected (i.e., we are in the
+	 * middle of a negotiation session).
+	 *
+	 * This avoids incrementing counters for periodic Identity Requests used
+	 * as keep-alive mechanisms in some wired IEEE 802.1X networks. Without
+	 * this, repeated short Identity heartbeats would eventually trigger a
+	 * spurious EAP failure after exceeding EAP_MAX_AUTH_ROUNDS_SHORT.
+	 */
+	if (sm->selectedMethod != EAP_TYPE_NONE ||
+	    sm->reqMethod != EAP_TYPE_IDENTITY) {
+		sm->num_rounds++;
+		if (!eapReqData || wpabuf_len(eapReqData) < 20)
+			sm->num_rounds_short++;
+		else
+			sm->num_rounds_short = 0;
+	}
 }
 
 
@@ -2205,7 +2221,6 @@ static void eap_peer_sm_tls_event(void *ctx, enum tls_event ev,
 ssize_t tls_certificate_callback(void* ctx, const char* alias, uint8_t** value) {
 	if (alias == NULL || ctx == NULL || value == NULL) return -1;
 	struct eap_sm *sm = (struct eap_sm*) ctx;
-	wpa_printf(MSG_INFO, "tls_certificate_callback: received sm=%p", (void*)sm);
 	if (sm->eapol_cb && sm->eapol_cb->get_certificate) {
 		return sm->eapol_cb->get_certificate(sm->eapol_ctx, alias, value);
 	}
@@ -2242,7 +2257,6 @@ struct eap_sm * eap_peer_sm_init(void *eapol_ctx,
 	struct tls_config tlsconf;
 
 	sm = os_zalloc(sizeof(*sm));
-	wpa_printf(MSG_INFO, "Init sm=%p", (void*)sm);
 	if (sm == NULL)
 		return NULL;
 	sm->eapol_ctx = eapol_ctx;
@@ -2299,7 +2313,6 @@ struct eap_sm * eap_peer_sm_init(void *eapol_ctx,
  */
 void eap_peer_sm_deinit(struct eap_sm *sm)
 {
-	wpa_printf(MSG_INFO, "Deinit sm=%p", (void*)sm);
 	if (sm == NULL)
 		return;
 	eap_deinit_prev_method(sm, "EAP deinit");

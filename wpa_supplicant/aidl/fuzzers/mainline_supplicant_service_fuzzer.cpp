@@ -17,6 +17,8 @@
 #include <android/binder_interface_utils.h>
 #include <fuzzbinder/libbinder_ndk_driver.h>
 
+#include "aidl/mainline_supplicant.h"
+
 extern "C"
 {
 #include "utils/common.h"
@@ -28,13 +30,23 @@ extern "C"
 using namespace android;
 using ndk::SharedRefBase;
 
+// Called by the fuzzer for each new iteration (will be called MANY times)
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-    // The wpa_global pointer will usually be initialized by wpa_supplicant_init().
-    // However, wpa_supplicant_init cannot be called from the fuzzer, since it seems
-    // to initialize a separate thread. For now, we can pass a nullptr to indicate that
-    // core supplicant has not been initialized.
+    struct wpa_params params;
+    os_memset(&params, 0, sizeof(params));
+    params.wpa_debug_level = MSG_INFO;
 
-    // TODO: Create an instance of MainlineSupplicant and fuzz using fuzzService.
+    // Safe to call wpa_supplicant_init, since the AIDL initialization was modified
+    // to avoid registering the service and starting a thread
+    struct wpa_global *global = wpa_supplicant_init(&params);
+    if (global == NULL) {
+        return 1;
+    }
 
+    std::shared_ptr<MainlineSupplicant> service = SharedRefBase::make<MainlineSupplicant>(global);
+    fuzzService(service->asBinder().get(), FuzzedDataProvider(data, size));
+
+    // Clean up the supplicant between fuzzer iterations
+    wpa_supplicant_deinit(global);
     return 0;
 }

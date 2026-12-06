@@ -30,6 +30,7 @@
 #include "notify.h"
 #include "wpas_kay.h"
 #include "brcm_vendor.h"
+#include "unisoc_vendor.h"
 
 
 #ifndef CONFIG_NO_CONFIG_BLOBS
@@ -1236,7 +1237,6 @@ static bool wpas_encryption_required(void *ctx)
 static ssize_t wpa_supplicant_get_certificate_cb(
 						const char* alias, uint8_t** value)
 {
-	wpa_printf(MSG_INFO, "wpa_supplicant_get_certificate_cb");
 	return wpas_get_certificate(alias, value);
 }
 
@@ -1440,16 +1440,18 @@ void wpas_transition_disable(struct wpa_supplicant *wpa_s, u8 bitmap)
 		changed = 1;
 	}
 
-#if defined(CONFIG_DRIVER_NL80211_BRCM) || defined(CONFIG_DRIVER_NL80211_SYNA)
+#if defined(CONFIG_DRIVER_NL80211_BRCM) || defined(CONFIG_DRIVER_NL80211_SYNA) \
+	|| defined(CONFIG_DRIVER_NL80211_UNISOC)
 	/* driver call for transition disable */
-	if (wpas_drv_get_chip_vendor_id(wpa_s) == OUI_BRCM) {
+	if (wpas_drv_get_chip_vendor_id(wpa_s) == OUI_BRCM ||
+		wpas_drv_get_chip_vendor_id(wpa_s) == OUI_UNISOC) {
 		struct wpa_driver_associate_params params;
 
 		os_memset(&params, 0, sizeof(params));
 		params.td_policy = bitmap;
 		wpa_drv_update_connect_params(wpa_s, &params, WPA_DRV_UPDATE_TD_POLICY);
 	}
-#endif /* CONFIG_DRIVER_NL80211_BRCM || CONFIG_DRIVER_NL80211_SYNA */
+#endif /* CONFIG_DRIVER_NL80211_BRCM || CONFIG_DRIVER_NL80211_SYNA || CONFIG_DRIVER_NL80211_UNISOC */
 
 	wpas_notify_transition_disable(wpa_s, ssid, bitmap);
 
@@ -1477,7 +1479,7 @@ static void wpa_supplicant_store_ptk(void *ctx, const u8 *addr, int cipher,
 	struct wpa_supplicant *wpa_s = ctx;
 
 	ptksa_cache_add(wpa_s->ptksa, wpa_s->own_addr, addr, cipher, life_time,
-			ptk, NULL, NULL, 0);
+			ptk, NULL, NULL, 0, 0);
 }
 
 

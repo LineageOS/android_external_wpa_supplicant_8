@@ -20,6 +20,8 @@ extern "C"
 #include "utils/eloop.h"
 #include "utils/includes.h"
 #include "dpp.h"
+#include "src/drivers/driver.h"
+#include "src/drivers/nl80211_copy.h"
 }
 
 using aidl::android::hardware::wifi::supplicant::AidlManager;
@@ -27,6 +29,14 @@ using aidl::android::hardware::wifi::supplicant::AuxiliarySupplicantEventCode;
 using aidl::android::hardware::wifi::supplicant::DppEventType;
 using aidl::android::hardware::wifi::supplicant::DppFailureCode;
 using aidl::android::hardware::wifi::supplicant::DppProgressCode;
+using ContinuousRangingTerminateReasonCode =
+	aidl::android::hardware::wifi::supplicant::
+	ISupplicantWifiRttControllerEventCallback::
+	ContinuousRangingTerminateReasonCode;
+using ContinuousRangingStatusCode =
+	aidl::android::hardware::wifi::supplicant::
+		ISupplicantWifiRttControllerEventCallback::
+		ContinuousRangingStatusCode;
 
 static void wpas_aidl_notify_dpp_failure(struct wpa_supplicant *wpa_s, DppFailureCode code);
 static void wpas_aidl_notify_dpp_progress(struct wpa_supplicant *wpa_s, DppProgressCode code);
@@ -88,12 +98,39 @@ err:
 	return NULL;
 }
 
+// Initialize the AIDL layer for the mainline supplicant service fuzzer
+struct wpas_aidl_priv *wpas_aidl_init_fuzzer(struct wpa_global *global) {
+	struct wpas_aidl_priv *priv = (wpas_aidl_priv *)os_zalloc(sizeof(*priv));
+	if (!priv) return NULL;
+
+	AidlManager *aidl_manager = AidlManager::getInstance();
+	if (!aidl_manager) {
+		os_free(priv);
+		return NULL;
+	}
+	aidl_manager->initializeDeathNotifier();
+
+	wpa_printf(MSG_DEBUG, "Initializing wpas_aidl_priv for the fuzzer");
+	priv->global = global;
+	priv->aidl_manager = aidl_manager;
+	priv->aidl_fd = -1; // not used outside of this file
+	return priv;
+}
+
 void wpas_aidl_deinit(struct wpas_aidl_priv *priv)
 {
 	if (!priv)
 		return;
 
 	wpa_printf(MSG_DEBUG, "Deiniting aidl control");
+
+#ifdef SUPPLICANT_SERVICE_FUZZER
+	// Fuzzer should delete the death notifier between iterations to prevent memory leaks
+	AidlManager *aidl_manager = AidlManager::getInstance();
+	if (aidl_manager) {
+		aidl_manager->deinitializeDeathNotifier();
+	}
+#endif
 
 	AidlManager::destroyInstance();
 	eloop_unregister_read_sock(priv->aidl_fd);
@@ -1136,7 +1173,9 @@ void wpas_aidl_notify_nan_service_discovered(struct wpa_supplicant *wpa_s,
 		bool fsd, const u8 *ssi, size_t ssi_len,
 		const u8* match_filter, size_t match_filter_len,
 		bool pairing_setup, bool pairing_cache, bool pairing_verification,
-		u16 pbm, const u8* nonce, const u8* tag)
+		u16 pbm, const u8* nonce, const u8* tag,
+		int ranging_measurement_mm, int ranging_indication_type,
+		bool peer_ranging_req)
 {
 	if (!wpa_s || !peer_addr)
 		return;
@@ -1149,7 +1188,9 @@ void wpas_aidl_notify_nan_service_discovered(struct wpa_supplicant *wpa_s,
 	aidl_manager->notifyNanServiceDiscovered(wpa_s, srv_proto_type,
 		subscribe_id, peer_publish_id, peer_addr, fsd, ssi, ssi_len,
 		match_filter, match_filter_len, pairing_setup, pairing_cache,
-		pairing_verification, pbm, nonce, tag);
+		pairing_verification, pbm, nonce, tag,
+		ranging_measurement_mm, ranging_indication_type,
+		peer_ranging_req);
 }
 
 void wpas_aidl_notify_nan_publish_replied(struct wpa_supplicant *wpa_s,
@@ -1213,6 +1254,20 @@ void wpas_aidl_notify_nan_subscribe_terminated(struct wpa_supplicant *wpa_s,
 	aidl_manager->notifyNanSubscribeTerminated(wpa_s, subscribe_id, reason);
 }
 
+void wpas_aidl_notify_nan_transmit_status(struct wpa_supplicant *wpa_s,
+		u32 cookie, bool ack)
+{
+	if (!wpa_s)
+		return;
+
+	AidlManager *aidl_manager = AidlManager::getInstance();
+	if (!aidl_manager)
+		return;
+
+	wpa_printf(MSG_DEBUG, "Notifying NAN transmit status");
+	aidl_manager->notifyNanTransmitFollowup(wpa_s, cookie, !ack);
+}
+
 void wpas_aidl_notify_nan_cluster_event(struct wpa_supplicant *wpa_s, u8 event_type,
 		const u8 *peer_addr)
 {
@@ -1242,7 +1297,8 @@ void wpas_aidl_notify_nan_match_expired(struct wpa_supplicant *wpa_s, int subscr
 
 void wpas_aidl_notify_nan_bootstrap_request(
 		struct wpa_supplicant* wpa_s, const u8* peer_nmi_addr,
-		u8 bootstrap_method, u8 discovery_session_id, int peer_id, int bootstrapping_id)
+		u16 bootstrap_method, u8 discovery_session_id, int peer_id, int bootstrapping_id,
+		const u8* ssi, size_t ssi_len)
 {
 	if (!wpa_s || !peer_nmi_addr)
 		return;
@@ -1253,7 +1309,8 @@ void wpas_aidl_notify_nan_bootstrap_request(
 
 	wpa_printf(MSG_DEBUG, "Notifying NAN bootstrap request");
 	aidl_manager->notifyNanBootstrappingRequestEvent(wpa_s,
-		discovery_session_id, peer_id, peer_nmi_addr, bootstrapping_id, bootstrap_method);
+		discovery_session_id, peer_id, peer_nmi_addr, bootstrapping_id, bootstrap_method,
+		ssi, ssi_len);
 }
 
 void wpas_aidl_notify_nan_bootstrap_confirmed(
@@ -1353,33 +1410,86 @@ void wpas_aidl_notify_nan_ndp_request(
 	if (!aidl_manager)
 		return;
 
+	struct nan_peer_schedule *sched_ptr = nullptr;
+	struct nan_peer_potential_avail *pot_ptr = nullptr;
+#ifdef CONFIG_NAN
+	struct nan_peer_schedule sched;
+	if (wpa_s->nan && nan_peer_get_schedule_info(wpa_s->nan, peer_nmi_addr, &sched) >= 0) {
+		sched_ptr = &sched;
+	}
+
+	struct nan_peer_potential_avail pot;
+	if (wpa_s->nan && nan_peer_get_pot_avail(wpa_s->nan, peer_nmi_addr, &pot) >= 0) {
+		pot_ptr = &pot;
+	}
+#endif
+
 	wpa_printf(MSG_DEBUG, "Notifying NAN NDP request");
 	aidl_manager->notifyNanDataPathRequestEvent(wpa_s, discovery_session_id,
 		peer_nmi_addr, init_ndi_addr, ndp_id,
 		// TODO(b/460750167): replace the magic number with nan_cipher_suite_id
-		csid != 0, app_info, app_info_len);
+		csid != 0, app_info, app_info_len, sched_ptr, pot_ptr);
 }
 
 void wpas_aidl_notify_nan_ndp_confirmed(
-		struct wpa_supplicant* wpa_s, u8 ndp_id, const u8* peer_ndi_addr,
+		struct wpa_supplicant* wpa_s, u8 ndp_id, const u8* peer_nmi, const u8* peer_ndi_addr,
 		bool is_success, u8 reason, const u8* app_info, size_t app_info_len)
 {
 	if (!wpa_s || !peer_ndi_addr || (app_info_len > 0 && !app_info))
 		return;
 
-	// TODO(b/460750167): get the channel info from wpas_nan_peer_info
-	// Command: "<addr> schedule"
-
 	AidlManager *aidl_manager = AidlManager::getInstance();
 	if (!aidl_manager)
 		return;
+
+	struct nan_peer_schedule *sched_ptr = nullptr;
+	struct nan_peer_potential_avail *pot_ptr = nullptr;
+#ifdef CONFIG_NAN
+	struct nan_peer_schedule sched;
+	if (wpa_s->nan && peer_nmi && nan_peer_get_schedule_info(wpa_s->nan, peer_nmi, &sched) >= 0) {
+		sched_ptr = &sched;
+	}
+
+	struct nan_peer_potential_avail pot;
+	if (wpa_s->nan && peer_nmi && nan_peer_get_pot_avail(wpa_s->nan, peer_nmi, &pot) >= 0) {
+		pot_ptr = &pot;
+	}
+#endif
 
 	wpa_printf(MSG_DEBUG, "Notifying NAN NDP confirmed");
 	aidl_manager->notifyNanDataPathConfirmEvent(wpa_s, ndp_id,
 		is_success, peer_ndi_addr,
 		app_info, app_info_len, reason,
 		/* TODO(b/460750167): channel info*/
-		nullptr, nullptr, nullptr, 0);
+		nullptr, nullptr, nullptr, 0, sched_ptr, pot_ptr);
+}
+
+void wpas_aidl_notify_nan_schedule_changed(
+		struct wpa_supplicant* wpa_s, const u8 *peer_nmi)
+{
+	if (!wpa_s || !peer_nmi)
+		return;
+
+	AidlManager *aidl_manager = AidlManager::getInstance();
+	if (!aidl_manager)
+		return;
+
+	struct nan_peer_schedule *sched_ptr = nullptr;
+	struct nan_peer_potential_avail *pot_ptr = nullptr;
+#ifdef CONFIG_NAN
+	struct nan_peer_schedule sched;
+	if (wpa_s->nan && nan_peer_get_schedule_info(wpa_s->nan, peer_nmi, &sched) >= 0) {
+		sched_ptr = &sched;
+	}
+
+	struct nan_peer_potential_avail pot;
+	if (wpa_s->nan && nan_peer_get_pot_avail(wpa_s->nan, peer_nmi, &pot) >= 0) {
+		pot_ptr = &pot;
+	}
+#endif
+
+	wpa_printf(MSG_DEBUG, "Notifying NAN peer schedule updated");
+	aidl_manager->notifyNanPeerScheduleUpdatedEvent(wpa_s, peer_nmi, sched_ptr, pot_ptr);
 }
 
 void wpas_aidl_notify_nan_ndp_terminated(struct wpa_supplicant* wpa_s, u8 ndp_id)
@@ -1393,6 +1503,45 @@ void wpas_aidl_notify_nan_ndp_terminated(struct wpa_supplicant* wpa_s, u8 ndp_id
 
 	wpa_printf(MSG_DEBUG, "Notifying NAN NDP terminated");
 	aidl_manager->notifyNanDataPathTerminatedEvent(wpa_s, ndp_id);
+}
+
+void wpas_aidl_notify_rtt_continuous_ranging_result(
+	struct wpa_supplicant *wpa_s, const void *data)
+{
+	if (!wpa_s || !data)
+		return;
+
+	AidlManager *aidl_manager = AidlManager::getInstance();
+	if (!aidl_manager)
+		return;
+
+	aidl_manager->notifyRttContinuousRangingResultEvent(wpa_s, data);
+}
+
+void wpas_aidl_notify_rtt_continuous_ranging_status(
+	struct wpa_supplicant* wpa_s, enum wpas_continuous_ranging_status_code status)
+{
+	if (!wpa_s)
+		return;
+
+	AidlManager *aidl_manager = AidlManager::getInstance();
+	if (!aidl_manager)
+		return;
+
+	wpa_printf(MSG_DEBUG, "Notifying RTT continuous ranging status %d", status);
+	aidl_manager->notifyRttContinuousRangingStatusChangedEvent(wpa_s, status);
+}
+
+void wpas_aidl_notify_rtt_continuous_ranging_terminated(
+		struct wpa_supplicant* wpa_s, u32 reason)
+{
+	if (!wpa_s) return;
+
+	AidlManager *aidl_manager = AidlManager::getInstance();
+	if (!aidl_manager) return;
+
+	wpa_printf(MSG_DEBUG, "Notifying RTT continuous ranging terminated, reason=%d", reason);
+	aidl_manager->notifyRttContinuousRangingTerminatedEvent(wpa_s, reason);
 }
 
 static enum p2p_prov_disc_status convert_p2p_status_code_to_p2p_prov_disc_status(int status) {

@@ -42,6 +42,7 @@ constexpr char kWfdDeviceInfoSubelemLenHexStr[] = "0006";
 std::function<void()> pending_join_scan_callback = NULL;
 std::function<void()> pending_scan_res_join_callback = NULL;
 
+
 using aidl::android::hardware::wifi::supplicant::ISupplicantP2pIface;
 using aidl::android::hardware::wifi::supplicant::ISupplicantStaNetwork;
 using aidl::android::hardware::wifi::supplicant::KeyMgmtMask;
@@ -183,6 +184,21 @@ static bool is6GhzAllowed(struct wpa_supplicant *wpa_s) {
 	return wpa_s->global->p2p->allow_6ghz;
 }
 
+void updateP2pAllow6Ghz(struct wpa_supplicant *wpa_s, bool p2p2) {
+	if (!wpa_s->global->p2p) {
+		return;
+	}
+	bool allow = false;
+	if (!wpa_s->conf->p2p_6ghz_disable) {
+		if (p2p2) {
+			allow = true;
+		} else if (p2p_wfd_enabled(wpa_s->global->p2p)) {
+			allow = true;
+		}
+	}
+	set_p2p_allow_6ghz(wpa_s->global->p2p, allow);
+}
+
 int joinGroup(
 	struct wpa_supplicant* wpa_s,
 	const uint8_t *group_owner_bssid,
@@ -196,10 +212,12 @@ int joinGroup(
 	int vht = wpa_s->conf->p2p_go_vht;
 	int ht40 = wpa_s->conf->p2p_go_ht40 || vht;
 
-	if (p2p_mode == WPA_P2P_MODE_WFD_R2 || p2p_mode == WPA_P2P_MODE_WFD_PCC) {
+	bool p2p2 = p2p_mode == WPA_P2P_MODE_WFD_R2 || p2p_mode == WPA_P2P_MODE_WFD_PCC;
+	if (p2p2) {
 		wpa_s->p2p2 = true;
 		wpa_s->p2p_mode = p2p_mode;
 	}
+	updateP2pAllow6Ghz(wpa_s, p2p2);
 
 	// Construct a network for adding group.
 	// Group client follows the persistent attribute of Group Owner.
@@ -218,7 +236,7 @@ int joinGroup(
 		wpa_s, wpa_network, 0, 0, freq, 0, ht40, vht,
 		CONF_OPER_CHWIDTH_USE_HT, he, 0, NULL, 0, 0, is6GhzAllowed(wpa_s),
 		P2P_JOIN_LIMIT, isAnyEtherAddr(group_owner_bssid) ? NULL : group_owner_bssid,
-		NULL, NULL, NULL, 0, true)) {
+		NULL, NULL, NULL, 0, true, true)) {
 		ret = -1;
 	}
 
@@ -285,6 +303,7 @@ uint32_t convertWpaP2pFrameTypeToHalP2pFrameTypeBit(int frameType) {
 	}
 	return 0;
 }
+
 }  // namespace
 
 namespace aidl {
@@ -1028,11 +1047,13 @@ P2pIface::listNetworksInternal()
 ndk::ScopedAStatus P2pIface::registerCallbackInternal(
 	const std::shared_ptr<ISupplicantP2pIfaceCallback>& callback)
 {
+#ifndef SUPPLICANT_SERVICE_FUZZER
 	AidlManager* aidl_manager = AidlManager::getInstance();
 	if (!aidl_manager ||
 		aidl_manager->addP2pIfaceCallbackAidlObject(ifname_, callback)) {
 		return createStatus(SupplicantStatusCode::FAILURE_UNKNOWN);
 	}
+#endif
 	return ndk::ScopedAStatus::ok();
 }
 
@@ -1203,6 +1224,7 @@ std::pair<std::string, ndk::ScopedAStatus> P2pIface::connectInternal(
 			auto_join = 1;
 		}
 	}
+	updateP2pAllow6Ghz(wpa_s, p2p2);
 
 	int he = wpa_s->conf->p2p_go_he;
 	int vht = wpa_s->conf->p2p_go_vht;
@@ -1810,6 +1832,7 @@ ndk::ScopedAStatus P2pIface::addGroupInternal(
 	enum wpa_p2p_mode p2p_mode = p2p2 ? WPA_P2P_MODE_WFD_R2 : WPA_P2P_MODE_WFD_R1;
 	struct wpa_ssid* ssid =
 		wpa_config_get_network(wpa_s->conf, persistent_network_id);
+	updateP2pAllow6Ghz(wpa_s, p2p2);
 	if (ssid == NULL) {
 		if (wpas_p2p_group_add(
 			wpa_s, persistent, 0, 0, ht40, vht,
@@ -1824,7 +1847,7 @@ ndk::ScopedAStatus P2pIface::addGroupInternal(
 			wpa_s, ssid, 0, 0, 0, 0, ht40, vht,
 			CONF_OPER_CHWIDTH_USE_HT, he, edmg, NULL, 0, 0,
 			is6GhzAllowed(wpa_s), 0, NULL,
-			NULL, NULL, NULL, 0, false)) {
+			NULL, NULL, NULL, 0, false, true)) {
 			return createStatus(SupplicantStatusCode::FAILURE_NETWORK_UNKNOWN);
 		} else {
 			return ndk::ScopedAStatus::ok();
@@ -1868,6 +1891,8 @@ ndk::ScopedAStatus P2pIface::addGroupWithConfigInternal(
 	if (p2p_mode == WPA_P2P_MODE_WFD_PCC || p2p_mode == WPA_P2P_MODE_WFD_R2) {
 		p2p2 = true;
 	}
+
+	updateP2pAllow6Ghz(wpa_s, p2p2);
 
 	wpa_printf(MSG_DEBUG,
 		    "P2P: Add group with config Role: %s network name: %s freq: %d p2p_mode: %d",

@@ -6,9 +6,13 @@
  * See README for more details.
  */
 
+#include "utils/includes.h"
+#include "utils/common.h"
+#include "utils/list.h"
+#include "nan_i.h"
 #include "nan_module_tests.h"
 
-static u8 default_bitmap[] = {0xfe, 0xff, 0xfe, 0xff};
+static u8 default_bitmap[] = { 0xfe, 0xff, 0xfe, 0xff };
 
 static void nan_test_schedule_cb(struct nan_schedule *sched, bool ndc,
 				 int freq, int center_freq1, int center_freq2,
@@ -29,8 +33,7 @@ static void nan_test_schedule_cb(struct nan_schedule *sched, bool ndc,
 	sched->chans[0].committed.period = 3;
 	sched->chans[0].committed.offset = 0;
 	sched->chans[0].committed.len = sizeof(default_bitmap);
-	os_memcpy(sched->chans[0].committed.bitmap,
-		  default_bitmap,
+	os_memcpy(sched->chans[0].committed.bitmap, default_bitmap,
 		  sizeof(default_bitmap));
 
 	sched->chans[0].map_id = 0;
@@ -56,6 +59,7 @@ static int nan_test_schedule_cb_all_ndc(struct nan_schedule *sched)
 	return 0;
 }
 
+
 static int nan_test_schedule_cb_all_no_ndc(struct nan_schedule *sched)
 {
 	static u8 seq_id = 1;
@@ -74,7 +78,7 @@ static int nan_test_schedule_cb_all_no_ndc_period_4(struct nan_schedule *sched)
 
 	/*
 	 * Modify the map to have a period or 1024 TUs (both halfs are
-	 * identical
+	 * identical).
 	 */
 	sched->chans[0].committed.period = 4;
 	sched->chans[0].committed.len += sizeof(default_bitmap);
@@ -112,6 +116,7 @@ static int nan_test_get_chans_default(struct nan_channels *chans)
 	chans->chans[1].channel = 149;
 	chans->chans[1].op_class = 126;
 	chans->chans[1].pref = 254;
+
 	return 0;
 }
 
@@ -147,6 +152,7 @@ static int nan_test_get_chans_default_24g(struct nan_channels *chans)
 	chans->chans[0].channel = 6;
 	chans->chans[0].op_class = 81;
 	chans->chans[0].pref = 255;
+
 	return 0;
 }
 
@@ -162,6 +168,7 @@ static int nan_test_get_chans_default_52g(struct nan_channels *chans)
 	chans->chans[0].channel = 149;
 	chans->chans[0].op_class = 126;
 	chans->chans[0].pref = 255;
+
 	return 0;
 }
 
@@ -186,7 +193,7 @@ static struct nan_test_case three_way_ndp_two_way_ndl_chan_149 = {
 		},
 		.pot_avail_len = 13,
 	},
-	.sub_conf  = {
+	.sub_conf = {
 		.schedule_cb = nan_test_schedule_cb_all_no_ndc,
 		.get_chans_cb = nan_test_get_chans_default,
 		.n_ndps = 1,
@@ -222,7 +229,7 @@ static struct nan_test_case three_way_ndp_two_way_ndl_diff_period = {
 		},
 		.pot_avail_len = 13,
 	},
-	.sub_conf  = {
+	.sub_conf = {
 		.schedule_cb = nan_test_schedule_cb_all_no_ndc_period_4,
 		.get_chans_cb = nan_test_get_chans_default,
 		.n_ndps = 1,
@@ -257,7 +264,7 @@ static struct nan_test_case three_way_ndp_two_way_ndl_chan_6 = {
 		},
 		.pot_avail_len = 13,
 	},
-	.sub_conf  = {
+	.sub_conf = {
 		.schedule_cb = nan_test_schedule_cb_all_no_ndc,
 		.get_chans_cb = nan_test_get_chans_default_24g,
 		.n_ndps = 1,
@@ -291,7 +298,7 @@ static struct nan_test_case three_way_ndp_two_way_ndl_chan_mis = {
 		},
 		.pot_avail_len = 13,
 	},
-	.sub_conf  = {
+	.sub_conf = {
 		.schedule_cb = nan_test_schedule_cb_2ghz_no_ndc,
 		.get_chans_cb = nan_test_get_chans_default_24g,
 		.n_ndps = 1,
@@ -324,7 +331,7 @@ static struct nan_test_case three_way_ndp_three_way_ndl = {
 		},
 		.pot_avail_len = 13,
 	},
-	.sub_conf  = {
+	.sub_conf = {
 		.schedule_cb = nan_test_schedule_cb_2ghz_no_ndc,
 		.schedule_conf_cb = nan_test_schedule_cb_all_ndc,
 		.get_chans_cb = nan_test_get_chans_default_reverse,
@@ -360,7 +367,7 @@ static struct nan_test_case three_way_ndp_two_way_ndl_reject = {
 		},
 		.pot_avail_len = 13,
 	},
-	.sub_conf  = {
+	.sub_conf = {
 		.schedule_cb = nan_test_schedule_cb_all_no_ndc,
 		.get_chans_cb = nan_test_get_chans_default,
 		.n_ndps = 1,
@@ -402,7 +409,7 @@ static struct nan_test_case four_way_ndp_two_way_ndl_chan_149_ccm_128 = {
 			0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7,
 		},
 	},
-	.sub_conf  = {
+	.sub_conf = {
 		.schedule_cb = nan_test_schedule_cb_all_no_ndc,
 		.get_chans_cb = nan_test_get_chans_default,
 		.n_ndps = 1,
@@ -452,7 +459,7 @@ static struct nan_test_case four_way_ndp_two_way_ndl_chan_149_gcm_256 = {
 			0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7,
 		},
 	},
-	.sub_conf  = {
+	.sub_conf = {
 		.schedule_cb = nan_test_schedule_cb_2ghz_no_ndc,
 		.schedule_conf_cb = nan_test_schedule_cb_all_ndc,
 		.get_chans_cb = nan_test_get_chans_default_reverse,
@@ -503,7 +510,7 @@ static struct nan_test_case pmk_mismatch = {
 			0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7,
 		},
 	},
-	.sub_conf  = {
+	.sub_conf = {
 		.schedule_cb = nan_test_schedule_cb_all_no_ndc,
 		.get_chans_cb = nan_test_get_chans_default,
 		.n_ndps = 1,
@@ -551,7 +558,7 @@ static struct nan_test_case two_ndps_no_security = {
 		},
 		.pot_avail_len = 13,
 	},
-	.sub_conf  = {
+	.sub_conf = {
 		.schedule_cb = nan_test_schedule_cb_all_no_ndc,
 		.get_chans_cb = nan_test_get_chans_default,
 		.n_ndps = 2,
@@ -602,7 +609,7 @@ static struct nan_test_case three_ndps_no_security_middle_one_rejected = {
 		},
 		.pot_avail_len = 13,
 	},
-	.sub_conf  = {
+	.sub_conf = {
 		.schedule_cb = nan_test_schedule_cb_all_no_ndc,
 		.get_chans_cb = nan_test_get_chans_default,
 		.n_ndps = 3,
@@ -667,7 +674,7 @@ static struct nan_test_case three_ndps_increasing_security = {
 			0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7,
 		},
 	},
-	.sub_conf  = {
+	.sub_conf = {
 		.schedule_cb = nan_test_schedule_cb_all_no_ndc,
 		.get_chans_cb = nan_test_get_chans_default,
 		.n_ndps = 3,
@@ -743,7 +750,7 @@ static struct nan_test_case three_ndps_deacreasing_security = {
 			0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7,
 		},
 	},
-	.sub_conf  = {
+	.sub_conf = {
 		.schedule_cb = nan_test_schedule_cb_all_no_ndc,
 		.get_chans_cb = nan_test_get_chans_default,
 		.n_ndps = 3,
@@ -780,7 +787,7 @@ static struct nan_test_case three_ndps_deacreasing_security = {
 };
 
 
-static struct nan_test_case *g_nan_test_cases[] = {
+static const struct nan_test_case *g_nan_test_cases[] = {
 	&three_way_ndp_two_way_ndl_chan_149,
 	&three_way_ndp_two_way_ndl_diff_period,
 	&three_way_ndp_two_way_ndl_chan_6,
@@ -794,14 +801,14 @@ static struct nan_test_case *g_nan_test_cases[] = {
 	&three_ndps_no_security_middle_one_rejected,
 	&three_ndps_increasing_security,
 	&three_ndps_deacreasing_security,
-	NULL,
+	NULL
 };
 
 
-struct nan_test_case *nan_test_case_get_next(void)
+const struct nan_test_case * nan_test_case_get_next(void)
 {
 	static u32 nan_test_case_idx = 0;
-	struct nan_test_case *curr = g_nan_test_cases[nan_test_case_idx];
+	const struct nan_test_case *curr = g_nan_test_cases[nan_test_case_idx];
 
 	if (curr)
 		nan_test_case_idx++;

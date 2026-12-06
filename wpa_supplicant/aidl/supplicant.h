@@ -13,6 +13,7 @@
 #include <aidl/android/hardware/wifi/supplicant/DebugLevel.h>
 #include <aidl/android/hardware/wifi/supplicant/IfaceInfo.h>
 #include <aidl/android/hardware/wifi/supplicant/ISupplicantCallback.h>
+#include <aidl/android/hardware/wifi/supplicant/ISupplicantNanIface.h>
 #include <aidl/android/hardware/wifi/supplicant/ISupplicantP2pIface.h>
 #include <aidl/android/hardware/wifi/supplicant/ISupplicantStaIface.h>
 
@@ -77,6 +78,11 @@ public:
 	::ndk::ScopedAStatus createRttController(
 		const std::string& in_ifaceName,
 		std::shared_ptr<ISupplicantWifiRttController>* _aidl_return) override;
+	::ndk::ScopedAStatus addNanInterface(
+		const std::string& in_ifName,
+		std::shared_ptr<ISupplicantNanIface>* _aidl_return) override;
+	::ndk::ScopedAStatus removeNanInterface(
+		const std::shared_ptr<ISupplicantNanIface>& in_iface) override;
 
 private:
 	// Corresponding worker functions for the AIDL methods.
@@ -102,12 +108,21 @@ private:
 	ndk::ScopedAStatus setCurrentUserIdentityInternal(uint32_t userId);
 	std::pair<std::shared_ptr<ISupplicantWifiRttController>, ndk::ScopedAStatus>
 		createRttControllerInternal(const std::string& name);
+#ifndef MAINLINE_SUPPLICANT
+	std::pair<std::shared_ptr<ISupplicantNanIface>, ndk::ScopedAStatus> addNanInterfaceInternal(
+		const std::string& ifaceName);
+	ndk::ScopedAStatus removeNanInterfaceInternal(
+		const std::shared_ptr<ISupplicantNanIface>& iface);
+#endif
 	// Raw pointer to the global structure maintained by the core.
 	struct wpa_global* wpa_global_;
 	// Driver name to be used for creating interfaces.
 	static const char kDriverName[];
 	// wpa_supplicant.conf file location on the device.
 	static const char kConfigFilePath[];
+#ifndef MAINLINE_SUPPLICANT
+	std::map<std::string, std::shared_ptr<ISupplicantNanIface>> active_nan_ifaces_;
+#endif
 
 	DISALLOW_COPY_AND_ASSIGN(Supplicant);
 };

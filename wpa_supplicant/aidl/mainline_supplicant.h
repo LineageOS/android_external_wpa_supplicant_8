@@ -43,6 +43,7 @@ class MainlineSupplicant : public BnMainlineSupplicant {
         ::ndk::ScopedAStatus getVendorSupplicant(
                 std::shared_ptr<ISupplicant>* _aidl_return) override;
         ::ndk::ScopedAStatus addNanInterface(const std::string& in_ifaceName,
+                const std::array<uint8_t, 6>& macAddr,
                 std::shared_ptr<ISupplicantNanIface>* _aidl_return) override;
         ::ndk::ScopedAStatus removeNanInterface(const std::string& in_ifaceName)
                 override;
@@ -51,7 +52,7 @@ class MainlineSupplicant : public BnMainlineSupplicant {
     private:
         std::pair<std::shared_ptr<ISupplicant>, ndk::ScopedAStatus> getVendorSupplicantInternal();
         std::pair<std::shared_ptr<ISupplicantNanIface>, ndk::ScopedAStatus> addNanInterfaceInternal(
-                const std::string& ifaceName);
+                const std::string& ifaceName, const std::array<uint8_t, 6>& macAddr);
         ndk::ScopedAStatus setCurrentUserIdentityInternal(uint32_t userId);
         struct wpa_global* wpa_global_;
         std::shared_ptr<Supplicant> vendor_supplicant_;

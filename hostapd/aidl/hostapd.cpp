@@ -629,16 +629,24 @@ std::string CreateHostapdConfig(
 			if (iface_params.usesMlo) {
 				eht_params_as_string += StringPrintf(
 					"mld_addr=%s\n"
-					"mld_ap=1",
+					"mld_ap=1\n",
 					interface_mac_addr.c_str());
 			} else {
 				eht_params_as_string += StringPrintf(
 					"bssid=%s\n"
-					"mld_ap=1",
+					"mld_ap=1\n",
 					interface_mac_addr.c_str());
             }
 		}
-		/* TODO set eht_su_beamformer, eht_su_beamformee, eht_mu_beamformer */
+		if (areAidlServiceAndClientAtLeastVersion(4)) {
+			eht_params_as_string += StringPrintf(
+				"eht_su_beamformer=%d\n"
+				"eht_su_beamformee=%d\n"
+				"eht_mu_beamformer=%d\n",
+				iface_params.hwModeParams.enableEhtSingleUserBeamformer ? 1 : 0,
+				iface_params.hwModeParams.enableEhtSingleUserBeamformee ? 1 : 0,
+				iface_params.hwModeParams.enableEhtMultiUserBeamformer ? 1 : 0);
+		}
 	} else {
 		eht_params_as_string = "ieee80211be=0";
 	}
@@ -1224,7 +1232,13 @@ std::vector<uint8_t>  generateRandomOweSsid()
 	u8 random[8] = {0};
 	os_get_random(random, 8);
 
-	std::string ssid = StringPrintf("Owe-%s", random);
+	std::stringstream ss;
+	ss << "Owe-";
+	ss << std::hex << std::setfill('0');
+	for (int i = 0; i < 8; i++) {
+		ss << std::setw(2) << static_cast<unsigned int>(random[i]);
+	}
+	std::string ssid = ss.str();
 	wpa_printf(MSG_INFO, "Generated OWE SSID: %s", ssid.c_str());
 	std::vector<uint8_t> vssid(ssid.begin(), ssid.end());
 
@@ -1248,7 +1262,7 @@ std::vector<uint8_t>  generateRandomOweSsid()
 	int channelParamsListSize = iface_params.channelParams.size();
 	// Get available interfaces in bridge
 	std::vector<std::string> managed_instances;
-	std::string br_name = StringPrintf("%s", iface_params.name.c_str());
+	std::string br_name = iface_params.name;
 	if (iface_params.usesMlo) {
 		// MLO AP is using link id as instance.
 		for (std::size_t i = 0; i < iface_params.instanceIdentities->size(); i++) {

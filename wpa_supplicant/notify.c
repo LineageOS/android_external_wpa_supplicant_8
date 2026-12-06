@@ -11,6 +11,8 @@
 #include "utils/common.h"
 #include "common/wpa_ctrl.h"
 #include "common/nan_de.h"
+#include "ieee802_11_defs.h"
+#include "common/proximity_ranging.h"
 #include "config.h"
 #include "wpa_supplicant_i.h"
 #include "wps_supplicant.h"
@@ -26,6 +28,7 @@
 #include "p2p_supplicant.h"
 #include "sme.h"
 #include "notify.h"
+#include "nan/nan_i.h"
 #include "aidl/aidl.h"
 
 int wpas_notify_supplicant_initialized(struct wpa_global *global)
@@ -39,6 +42,11 @@ int wpas_notify_supplicant_initialized(struct wpa_global *global)
 #endif /* CONFIG_CTRL_IFACE_DBUS_NEW */
 
 #ifdef CONFIG_AIDL
+#ifdef SUPPLICANT_SERVICE_FUZZER
+	global->aidl = wpas_aidl_init_fuzzer(global);
+	if (!global->aidl)
+		return -1;
+#else
 	// Initialize AIDL here if daemonize is disabled.
 	// Otherwise initialize it later.
 	if (!global->params.daemonize) {
@@ -46,6 +54,7 @@ int wpas_notify_supplicant_initialized(struct wpa_global *global)
 		if (!global->aidl)
 			return -1;
 	}
+#endif /* SUPPLICANT_SERVICE_FUZZER */
 #endif /* CONFIG_AIDL */
 
 	return 0;
@@ -1469,7 +1478,6 @@ void wpas_notify_frequency_changed(struct wpa_supplicant *wpa_s, int frequency)
 
 ssize_t wpas_get_certificate(const char *alias, uint8_t** value)
 {
-	wpa_printf(MSG_INFO, "wpas_get_certificate");
 	return wpas_aidl_get_certificate(alias, value);
 }
 
@@ -1505,18 +1513,11 @@ void wpas_notify_hs20_t_c_acceptance(struct wpa_supplicant *wpa_s,
 #endif /* CONFIG_HS20 */
 }
 
+
 #if defined(CONFIG_NAN) || defined(CONFIG_NAN_USD)
 
 void wpas_notify_nan_discovery_result(struct wpa_supplicant *wpa_s,
-				      enum nan_service_protocol_type
-				      srv_proto_type,
-				      int subscribe_id, int peer_publish_id,
-				      const u8 *peer_addr,
-				      bool fsd, bool fsd_gas,
-				      const u8 *ssi, size_t ssi_len,
-				      const u8 *pmkid_list, size_t pmkid_count,
-				      const u8 *cipher_suite_list,
-				      size_t cipher_suite_count,
+				      struct nan_discovery_result *res,
 				      const u8 *match_filter,
 				      size_t match_filter_len,
 				      bool pairing_setup,
@@ -1524,52 +1525,61 @@ void wpas_notify_nan_discovery_result(struct wpa_supplicant *wpa_s,
 				      bool pairing_verification,
 				      u16 pbm,
 				      const u8* nonce,
-				      const u8* tag)
+				      const u8* tag,
+				      int ranging_measurement_mm,
+				      int ranging_indication_type)
 {
 	char *ssi_hex, *pmkid_hex = NULL, *match_filter_hex = NULL;
 	char *cipher_suites_str = NULL;
 	size_t i;
-	const size_t pmkid_hex_len = 2 * PMKID_LEN + 1;
 
-	ssi_hex = os_zalloc(2 * ssi_len + 1);
+	ssi_hex = os_zalloc(2 * res->ssi_len + 1);
 	if (!ssi_hex)
 		return;
-	if (ssi)
-		wpa_snprintf_hex(ssi_hex, 2 * ssi_len + 1, ssi, ssi_len);
+	if (res->ssi)
+		wpa_snprintf_hex(ssi_hex, 2 * res->ssi_len + 1,
+				 res->ssi, res->ssi_len);
 
-	if (pmkid_list && pmkid_count > 0) {
-		pmkid_hex = os_zalloc(pmkid_count * pmkid_hex_len);
+	if (res->pmkid_list && res->pmkid_count > 0) {
+		const size_t pmkid_hex_len = 2 * PMKID_LEN + 1;
+		unsigned int i;
+
+		pmkid_hex = os_zalloc(res->pmkid_count * pmkid_hex_len);
 		if (pmkid_hex) {
-			for (i = 0; i < pmkid_count; i++) {
+			for (i = 0; i < res->pmkid_count; i++) {
 				char *pos = &pmkid_hex[i * pmkid_hex_len];
 
-				wpa_snprintf_hex(pos, pmkid_hex_len,
-						 &pmkid_list[i * PMKID_LEN],
-						 PMKID_LEN);
-				if (i < pmkid_count - 1)
+				wpa_snprintf_hex(
+					pos, pmkid_hex_len,
+					&res->pmkid_list[i * PMKID_LEN],
+					PMKID_LEN);
+				if (i < res->pmkid_count - 1)
 					pos[2 * PMKID_LEN] = ',';
 			}
 		}
 	}
 
-	if (cipher_suite_list && cipher_suite_count > 0) {
+	if (res->cipher_suites && res->n_cipher_suites > 0) {
+		char *pos;
+		unsigned int i;
+
 		/* Allocate enough space for trailing space after each cipher */
-		cipher_suites_str = os_zalloc(cipher_suite_count * 2);
-		if (cipher_suites_str) {
-			char *pos = cipher_suites_str;
+		cipher_suites_str = os_zalloc(res->n_cipher_suites * 2);
+		if (!cipher_suites_str)
+			goto err;
 
-			for (i = 0; i < cipher_suite_count; i++) {
-				int ret = os_snprintf(pos,
-						      cipher_suite_count * 2 - (pos - cipher_suites_str),
-						      "%s%u",
-						      i > 0 ? "," : "",
-						      cipher_suite_list[i]);
+		pos = cipher_suites_str;
 
-				if (os_snprintf_error(cipher_suite_count * 2 - (pos - cipher_suites_str),
-						      ret))
-					break;
-				pos += ret;
-			}
+		for (i = 0; i < res->n_cipher_suites; i++) {
+			int ret;
+			size_t left = res->n_cipher_suites * 2 -
+				(pos - cipher_suites_str);
+
+			ret = os_snprintf(pos, left, "%s%u", i > 0 ? "," : "",
+					  res->cipher_suites[i]);
+			if (os_snprintf_error(left, ret))
+				break;
+			pos += ret;
 		}
 	}
 
@@ -1580,32 +1590,42 @@ void wpas_notify_nan_discovery_result(struct wpa_supplicant *wpa_s,
 					 2 * match_filter_len + 1,
 					 match_filter, match_filter_len);
 	}
+err:
 
 	wpa_msg_global(wpa_s, MSG_INFO, NAN_DISCOVERY_RESULT
 		       "subscribe_id=%d publish_id=%d address=" MACSTR
-		       " fsd=%d fsd_gas=%d srv_proto_type=%u ssi=%s%s%s%s%s%s%s",
-		       subscribe_id, peer_publish_id, MAC2STR(peer_addr),
-		       fsd, fsd_gas, srv_proto_type, ssi_hex,
+		       " fsd=%d fsd_gas=%d srv_proto_type=%u ssi=%s%s%s%s%s%s%s pairing_setup_supp=%d npk_nik_caching_supp=%d pbm=0x%04x data_path=%d",
+		       res->subscribe_id, res->peer_publish_id,
+		       MAC2STR(res->peer_addr),
+		       res->fsd, res->fsd_gas, res->srv_proto_type, ssi_hex,
 		       pmkid_hex ? " pmkid=" : "",
 		       pmkid_hex ? pmkid_hex : "",
 		       cipher_suites_str ? " cipher_suites=" : "",
 		       cipher_suites_str ? cipher_suites_str : "",
 		       match_filter_hex ? " match_filter=" : "",
-		       match_filter_hex ? match_filter_hex : "");
+		       match_filter_hex ? match_filter_hex : "",
+		       res->pairing_setup_supp, res->npk_nik_caching_supp,
+		       res->pbm, res->data_path);
 	os_free(ssi_hex);
 	os_free(pmkid_hex);
 	os_free(cipher_suites_str);
 	os_free(match_filter_hex);
 
-	wpas_aidl_notify_nan_service_discovered(wpa_s, srv_proto_type,
-		subscribe_id, peer_publish_id, peer_addr, fsd, ssi, ssi_len,
+	wpas_aidl_notify_nan_service_discovered(wpa_s, res->srv_proto_type,
+		res->subscribe_id, res->peer_publish_id, res->peer_addr,
+		res->fsd, res->ssi, res->ssi_len,
 		match_filter, match_filter_len, pairing_setup, pairing_cache,
-		pairing_verification, pbm, nonce, tag);
+		pairing_verification, pbm, nonce, tag,
+		ranging_measurement_mm, ranging_indication_type,
+		res->peer_ranging_req);
 
-	wpas_dbus_signal_nan_discovery_result(wpa_s, srv_proto_type,
-					      subscribe_id, peer_publish_id,
-					      peer_addr, fsd, fsd_gas,
-					      ssi, ssi_len);
+	wpas_dbus_signal_nan_discovery_result(wpa_s,
+					      res->srv_proto_type,
+					      res->subscribe_id,
+					      res->peer_publish_id,
+					      res->peer_addr,
+					      res->fsd, res->fsd_gas,
+					      res->ssi, res->ssi_len);
 }
 
 
@@ -1707,17 +1727,28 @@ void wpas_notify_nan_subscribe_terminated(struct wpa_supplicant *wpa_s,
 }
 
 
+void wpas_notify_nan_transmit_req_status(struct wpa_supplicant *wpa_s,
+					 u32 cookie, bool acked)
+{
+	wpa_msg_global(wpa_s, MSG_INFO, NAN_TRANSMIT_STATUS
+		       "cookie=%u acked=%u", cookie, acked);
+	wpas_aidl_notify_nan_transmit_status(wpa_s, cookie, acked);
+}
+
+
 void wpas_notify_nan_bootstrap_request(struct wpa_supplicant *wpa_s,
 				       const u8 *peer_nmi, u16 pbm,
 				       int handle,
-				       u8 requestor_instance_id)
+				       u8 requestor_instance_id,
+				       const u8 *ssi, size_t ssi_len)
 {
 	wpa_msg_global(wpa_s, MSG_INFO, NAN_BOOTSTRAP_REQUEST
 		       "peer_nmi=" MACSTR " pbm=0x%04x handle=%d requestor_instance_id=%u",
 		       MAC2STR(peer_nmi), pbm, handle, requestor_instance_id);
 	wpas_aidl_notify_nan_bootstrap_request(wpa_s, peer_nmi, pbm,
 		handle/*discovery session id*/, requestor_instance_id,
-		requestor_instance_id/*bootstrapping id*/);
+		requestor_instance_id/*bootstrapping id*/,
+		ssi, ssi_len);
 }
 
 
@@ -1863,9 +1894,10 @@ void wpas_notify_nan_ndp_connected(struct wpa_supplicant *wpa_s,
 				   const u8 *peer_nmi, u32 ndp_id,
 				   const u8 *local_ndi,
 				   const u8 *peer_ndi,
-				   const u8 *ssi, size_t ssi_len)
+				   const u8 *ssi, size_t ssi_len,
+				   const u8 *interface_id)
 {
-	char *ssi_hex = NULL;
+	char *ssi_hex = NULL, *interface_id_hex = NULL;
 
 	if (ssi) {
 		ssi_hex = os_zalloc(2 * ssi_len + 1);
@@ -1874,17 +1906,32 @@ void wpas_notify_nan_ndp_connected(struct wpa_supplicant *wpa_s,
 					 ssi_len);
 	}
 
-	wpa_msg_global(wpa_s, MSG_INFO, NAN_NDP_CONNECTED
-		       "peer=" MACSTR " ndp_id=%u local_ndi=" MACSTR
-		       " peer_ndi=" MACSTR " ssi=%s",
+	if (interface_id) {
+		interface_id_hex =
+			os_zalloc(2 * NAN_NDPE_TLV_IPV6_LINK_LOCAL_LEN + 1);
+		if (!interface_id_hex)
+			return;
+
+		wpa_snprintf_hex(interface_id_hex,
+				 2 * NAN_NDPE_TLV_IPV6_LINK_LOCAL_LEN + 1,
+				 interface_id,
+				 NAN_NDPE_TLV_IPV6_LINK_LOCAL_LEN);
+	}
+
+	wpa_msg_global(wpa_s, MSG_INFO, NAN_NDP_CONNECTED "peer=" MACSTR
+		       " ndp_id=%u local_ndi=" MACSTR
+		       " peer_ndi=" MACSTR " ssi=%s interface_id=%s",
 		       MAC2STR(peer_nmi), ndp_id,
 		       MAC2STR(local_ndi), MAC2STR(peer_ndi),
-		       ssi_hex ? ssi_hex : "");
+		       ssi_hex ? ssi_hex : "",
+		       interface_id ? interface_id_hex : "");
 
-	wpas_aidl_notify_nan_ndp_confirmed(wpa_s, ndp_id, peer_ndi,
-		true/*is_success*/, 0/*No Reason*/, ssi, ssi_len);
+	wpas_aidl_notify_nan_ndp_confirmed(wpa_s, ndp_id, peer_nmi, peer_ndi,
+		true /*is_success*/, 0 /*No Reason*/,
+                                           ssi, ssi_len);
 
-	os_free(ssi_hex);
+        os_free(ssi_hex);
+	os_free(interface_id_hex);
 }
 
 
@@ -1893,16 +1940,27 @@ void wpas_notify_nan_ndp_disconnected(struct wpa_supplicant *wpa_s,
 				      const u8 *local_ndi,
 				      const u8 *peer_ndi,
 				      enum nan_reason reason,
-				      bool locally_generated)
+				      bool locally_generated,
+				      bool failure)
 {
 	wpa_msg_global(wpa_s, MSG_INFO, NAN_NDP_DISCONNECTED
 		       "peer=" MACSTR " ndp_id=%u local_ndi=" MACSTR
-		       " peer_ndi=" MACSTR " reason=%u locally_generated=%d",
+		       " peer_ndi=" MACSTR " reason=%u locally_generated=%d, failure=%d",
 		       MAC2STR(peer_nmi), ndp_id,
 		       MAC2STR(local_ndi), MAC2STR(peer_ndi), reason,
-		       locally_generated);
-	// TODO: need more arguments to decide using either
-	// wpas_aidl_notify_nan_ndp_confirmed or wpas_aidl_notify_nan_ndp_terminated
+		       locally_generated, failure);
+
+	if (!locally_generated) {
+		if (failure) {
+			/* Remote peer reject NDP request */
+			wpas_aidl_notify_nan_ndp_confirmed(
+				wpa_s, ndp_id, peer_nmi, peer_ndi, false, reason,
+				nullptr, 0);
+		} else {
+			/* Remote peer terminate existing NDP request */
+			wpas_aidl_notify_nan_ndp_terminated(wpa_s, ndp_id);
+		}
+	}
 }
 
 
@@ -1911,13 +1969,33 @@ void wpas_notify_nan_cluster_join(struct wpa_supplicant *wpa_s,
 {
 	wpa_msg_global(wpa_s, MSG_INFO, NAN_CLUSTER_JOIN "cluster_id=" MACSTR
 		       " new=%d", MAC2STR(cluster_id), new_cluster);
+
+	wpas_aidl_notify_nan_cluster_event(wpa_s, new_cluster ? 1 : 0, cluster_id);
+}
+
+
+void wpas_notify_nan_schedule_changed(struct wpa_supplicant *wpa_s,
+				      const u8 *peer_nmi)
+{
+	wpa_msg_global(wpa_s, MSG_INFO,
+		       NAN_PEER_SCHEDULE_CHANGED "peer_nmi=" MACSTR,
+		       MAC2STR(peer_nmi));
+
+	wpas_aidl_notify_nan_schedule_changed(wpa_s, peer_nmi);
+}
+
+
+void wpas_notify_nan_sched_update_done(struct wpa_supplicant *wpa_s,
+				       bool success)
+{
+	wpa_msg_global(wpa_s, MSG_INFO, NAN_SCHEDULE_UPDATE_DONE "status=%s",
+		       success ? "success" : "failure");
 }
 
 
 void wpas_notify_nan_pairing_status(struct wpa_supplicant *wpa_s,
-				    int peer_instance_id,
 				    const u8 *peer_addr, int akmp,
-				    int cipher, u8 status,
+				    int cipher, u16 status,
 				    const u8 *nd_pmk)
 {
 	char nd_pmk_hex[2 * PMK_LEN + 1];
@@ -1937,11 +2015,34 @@ void wpas_notify_nan_pairing_status(struct wpa_supplicant *wpa_s,
 		       nd_pmk ? " nd_pmk=" : "",
 		       nd_pmk ? nd_pmk_hex : "");
 
-	wpas_aidl_notify_nan_pairing_confirmed(wpa_s, peer_instance_id, peer_addr,
-		status == WLAN_STATUS_SUCCESS, status, 0);
+	struct nan_peer *peer = nan_get_peer(wpa_s->nan, peer_addr);
+	if (! peer) {
+		wpa_printf(MSG_ERROR, "Could not find a peer");
+		return;
+	}
+
+	wpas_aidl_notify_nan_pairing_confirmed(wpa_s, peer->pairing.peer_instance_id, peer_addr,
+                                               status == WLAN_STATUS_SUCCESS, status, 0);
+}
+
+
+void wpas_notify_nan_chan_evacuation(struct wpa_supplicant *wpa_s,
+				     u8 map_id, int freq)
+{
+	wpa_msg_global(wpa_s, MSG_INFO,
+		       NAN_CHAN_EVACUATION "map_id=%u freq=%d",
+		       map_id, freq);
+}
+
+
+void wpas_notify_nan_stopped(struct wpa_supplicant *wpa_s)
+{
+	wpa_msg_global(wpa_s, MSG_INFO, NAN_STOPPED "ifname=%s",
+		       wpa_s->ifname);
 }
 
 #endif /* CONFIG_NAN || CONFIG_NAN_USD */
+
 
 #ifdef CONFIG_PR
 
@@ -1953,6 +2054,20 @@ void wpas_notify_pr_pasn_result(struct wpa_supplicant *wpa_s, u8 role,
 		       "SUCCESS role=%u protocol=%u opclass=%u channel=%u cc=%c%c",
 		       role, protocol_type, op_class, op_channel,
 		       country[0], country[1]);
+	wpas_aidl_notify_rtt_continuous_ranging_status(wpa_s,
+		WPAS_CONTINUOUS_RANGING_STATUS_PR_RANGE_NEGOTIATION_SUCCEEDED);
+}
+
+
+void wpas_notify_pr_negotiation_started(struct wpa_supplicant *wpa_s,
+					const u8 *peer_addr, u8 role,
+					u8 protocol_type)
+{
+	wpa_msg_global(wpa_s, MSG_INFO, PR_PASN_NEGOTIATION_STARTED
+		       "peer_addr=" MACSTR " role=%u protocol=%u",
+		       MAC2STR(peer_addr), role, protocol_type);
+	wpas_aidl_notify_rtt_continuous_ranging_status(wpa_s,
+		WPAS_CONTINUOUS_RANGING_STATUS_PR_RANGE_NEGOTIATION_STARTED);
 }
 
 
@@ -1966,6 +2081,82 @@ void wpas_notify_pr_ranging_params(struct wpa_supplicant *wpa_s,
 		       " role=%u protocol=%u freq=%d channel=%d bw=%d format_bw=%d",
 		       MAC2STR(dev_addr), MAC2STR(peer_addr), ranging_role,
 		       protocol_type, freq, channel, bw, format_bw);
+
+	if (ranging_role == PR_ISTA_SUPPORT) {
+		wpas_aidl_notify_rtt_continuous_ranging_status(wpa_s,
+			WPAS_CONTINUOUS_RANGING_STATUS_PR_STARTED_RANGE_REQUESTS_ISTA_ROLE);
+	} else if (ranging_role == PR_RSTA_SUPPORT) {
+		wpas_aidl_notify_rtt_continuous_ranging_status(wpa_s,
+			WPAS_CONTINUOUS_RANGING_STATUS_PR_STARTED_RANGE_REQUESTS_RSTA_ROLE);
+	}
 }
 
+
+void wpas_notify_pr_measurement_result(
+	struct wpa_supplicant *wpa_s,
+	const struct peer_measurement_result *result)
+{
+	char rtt[32] = "";
+	char dist[32] = "";
+
+	if (result->ftm.fail) {
+		wpa_msg_global(wpa_s, MSG_INFO, PR_EVENT_PEER_MEASUREMENT
+			       "addr=" MACSTR
+			       " status=%u burst_index=%u fail=1 fail_reason=%u",
+			       MAC2STR(result->addr), result->status,
+			       result->ftm.burst_index,
+			       result->ftm.fail_reason);
+		wpas_aidl_notify_rtt_continuous_ranging_result(wpa_s, result);
+		return;
+	}
+
+	if (result->ftm.rtt_avg || result->ftm.has_data)
+		os_snprintf(rtt, sizeof(rtt), " rtt_avg=%lld",
+			    (long long) result->ftm.rtt_avg);
+	if (result->ftm.dist_avg || result->ftm.has_data)
+		os_snprintf(dist, sizeof(dist), " dist_avg=%lld",
+			    (long long) result->ftm.dist_avg);
+
+	wpa_msg_global(wpa_s, MSG_INFO, PR_EVENT_PEER_MEASUREMENT
+		       "addr=" MACSTR " status=%u burst_index=%u%s%s",
+		       MAC2STR(result->addr), result->status,
+		       result->ftm.burst_index, rtt, dist);
+	wpas_aidl_notify_rtt_continuous_ranging_result(wpa_s, result);
+}
+
+
+void wpas_notify_pr_ranging_complete(struct wpa_supplicant *wpa_s, u64 cookie)
+{
+	wpa_msg_global(wpa_s, MSG_INFO, PR_EVENT_RANGING_COMPLETE
+		       "cookie=%llu", (unsigned long long) cookie);
+}
+
+void wpas_notify_pr_device_found(struct wpa_supplicant *wpa_s,
+				 const struct pr_device *dev)
+{
+	wpa_msg_global(wpa_s, MSG_INFO, PR_PEER_FOUND
+		       "peer_addr=" MACSTR
+		       " pasn_type=0x%02x name=%s edca=%d edca_ista=%d edca_rsta=%d ntb=%d ntb_ista=%d ntb_rsta=%d secure_ltf=%d 6ghz=%d freq=%d dik_valid=%d",
+		       MAC2STR(dev->pr_device_addr),
+		       dev->pr_caps.pasn_type,
+		       dev->pr_caps.device_name,
+		       dev->pr_caps.edca_support,
+		       dev->edca_caps.ista_support,
+		       dev->edca_caps.rsta_support,
+		       dev->pr_caps.ntb_support,
+		       dev->ntb_caps.ista_support,
+		       dev->ntb_caps.rsta_support,
+		       dev->pr_caps.secure_he_ltf,
+		       dev->pr_caps.support_6ghz,
+		       dev->listen_freq,
+		       dev->dik_valid);
+}
+
+
+void wpas_notify_pr_ranging_terminated(struct wpa_supplicant *wpa_s, int reason)
+{
+	wpa_msg_global(wpa_s, MSG_INFO, PR_RANGING_TERMINATED "reason=%d",
+		       reason);
+	wpas_aidl_notify_rtt_continuous_ranging_terminated(wpa_s, reason);
+}
 #endif /* CONFIG_PR */

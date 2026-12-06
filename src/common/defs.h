@@ -52,6 +52,7 @@
 #define WPA_KEY_MGMT_SAE_EXT_KEY BIT(26)
 #define WPA_KEY_MGMT_FT_SAE_EXT_KEY BIT(27)
 #define WPA_KEY_MGMT_IEEE8021X_SHA384 BIT(28)
+#define WPA_KEY_MGMT_EPPKE BIT(29)
 
 
 #define WPA_KEY_MGMT_FT (WPA_KEY_MGMT_FT_PSK | \
@@ -136,6 +137,13 @@ static inline int wpa_key_mgmt_only_sae(int akm)
 			  WPA_KEY_MGMT_FT_SAE_EXT_KEY));
 }
 
+static inline int wpa_key_mgmt_only_sae_ext_key(int akm)
+{
+	return wpa_key_mgmt_sae_ext_key(akm) &&
+		!(akm & ~(WPA_KEY_MGMT_SAE_EXT_KEY |
+			  WPA_KEY_MGMT_FT_SAE_EXT_KEY));
+}
+
 static inline int wpa_key_mgmt_fils(int akm)
 {
 	return !!(akm & (WPA_KEY_MGMT_FILS_SHA256 |
@@ -178,7 +186,8 @@ static inline int wpa_key_mgmt_wpa(int akm)
 		wpa_key_mgmt_fils(akm) ||
 		wpa_key_mgmt_sae(akm) ||
 		akm == WPA_KEY_MGMT_OWE ||
-		akm == WPA_KEY_MGMT_DPP;
+		akm == WPA_KEY_MGMT_DPP ||
+		akm == WPA_KEY_MGMT_EPPKE;
 }
 
 static inline int wpa_key_mgmt_wpa_any(int akm)
@@ -199,6 +208,24 @@ static inline int wpa_key_mgmt_cross_akm(int akm)
 			 WPA_KEY_MGMT_SAE_EXT_KEY));
 }
 
+static inline bool wpa_key_mgmt_eppke(int akm)
+{
+	return !!(akm & WPA_KEY_MGMT_EPPKE);
+}
+
+static inline int wpa_key_mgmt_enhanced_open(int akm)
+{
+	return !!(akm & (WPA_KEY_MGMT_OWE |
+			 WPA_KEY_MGMT_EPPKE));
+}
+
+static inline int wpa_key_mgmt_only_enhanced_open(int akm)
+{
+	return wpa_key_mgmt_enhanced_open(akm) &&
+		!(akm & ~(WPA_KEY_MGMT_OWE |
+			  WPA_KEY_MGMT_EPPKE));
+}
+
 #define WPA_PROTO_WPA BIT(0)
 #define WPA_PROTO_RSN BIT(1)
 #define WPA_PROTO_WAPI BIT(2)
@@ -210,10 +237,17 @@ static inline int wpa_key_mgmt_cross_akm(int akm)
 #define WPA_AUTH_ALG_SAE BIT(4)
 #define WPA_AUTH_ALG_FILS BIT(5)
 #define WPA_AUTH_ALG_FILS_SK_PFS BIT(6)
+#define WPA_AUTH_ALG_EPPKE BIT(7)
+#define WPA_AUTH_ALG_802_1X BIT(8)
 
 static inline int wpa_auth_alg_fils(int alg)
 {
 	return !!(alg & (WPA_AUTH_ALG_FILS | WPA_AUTH_ALG_FILS_SK_PFS));
+}
+
+static inline bool wpa_auth_alg_eppke(int alg)
+{
+	return !!(alg & WPA_AUTH_ALG_EPPKE);
 }
 
 enum wpa_alg {
@@ -461,6 +495,45 @@ enum chan_width {
 	CHAN_WIDTH_320,
 	CHAN_WIDTH_UNKNOWN
 };
+
+/**
+ * chan_width_to_mhz - Convert enum chan_width to bandwidth in MHz
+ * @width: Channel width enum value
+ * Returns: Bandwidth in MHz, or 0 for unknown/non-comparable widths
+ *
+ * Note: enum chan_width is NOT numerically ordered by bandwidth (60 GHz EDMG
+ * values 2160/4320/6480/8640 MHz were inserted before 320 MHz), so direct
+ * integer comparison of enum values must not be used to compare bandwidths.
+ * Use this function whenever bandwidth magnitude comparisons are needed.
+ */
+static inline unsigned int chan_width_to_mhz(enum chan_width width)
+{
+	switch (width) {
+	case CHAN_WIDTH_20_NOHT:
+	case CHAN_WIDTH_20:
+		return 20;
+	case CHAN_WIDTH_40:
+		return 40;
+	case CHAN_WIDTH_80:
+	case CHAN_WIDTH_80P80:
+		return 80;
+	case CHAN_WIDTH_160:
+		return 160;
+	case CHAN_WIDTH_320:
+		return 320;
+	case CHAN_WIDTH_2160:
+		return 2160;
+	case CHAN_WIDTH_4320:
+		return 4320;
+	case CHAN_WIDTH_6480:
+		return 6480;
+	case CHAN_WIDTH_8640:
+		return 8640;
+	case CHAN_WIDTH_UNKNOWN:
+	default:
+		return 0;
+	}
+}
 
 /* VHT/EDMG/etc. channel widths
  * Note: The first four values are used in hostapd.conf and as such, must

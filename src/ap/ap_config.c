@@ -170,6 +170,7 @@ void hostapd_config_defaults_bss(struct hostapd_bss_config *bss)
 #ifdef CONFIG_TESTING_OPTIONS
 	bss->sae_commit_status = -1;
 	bss->test_assoc_comeback_type = -1;
+	bss->association_response_status_code = -1;
 #endif /* CONFIG_TESTING_OPTIONS */
 
 #ifdef CONFIG_PASN
@@ -179,6 +180,13 @@ void hostapd_config_defaults_bss(struct hostapd_bss_config *bss)
 #endif /* CONFIG_PASN */
 	bss->urnm_mfpr_x20 = -1;
 	bss->urnm_mfpr = -1;
+#ifdef CONFIG_ENC_ASSOC
+	bss->assoc_frame_encryption = 0;
+	bss->pmksa_caching_privacy = 0;
+	bss->eap_using_authentication_frames = 0;
+#endif /* CONFIG_ENC_ASSOC */
+
+	bss->gas_max_peers = 10;
 }
 
 
@@ -309,6 +317,8 @@ struct hostapd_config * hostapd_config_defaults(void)
 #endif /* CONFIG_AIRTIME_POLICY */
 
 	hostapd_set_and_check_bw320_offset(conf, 0);
+
+	conf->disable_mcs15_rx = true;
 
 	return conf;
 }
@@ -1010,12 +1020,31 @@ void hostapd_config_free_bss(struct hostapd_bss_config *conf)
 
 #ifdef CONFIG_PASN
 	os_free(conf->pasn_groups);
+#ifdef CONFIG_TESTING_OPTIONS
+	os_free(conf->pasn_test_groups);
+#endif /* CONFIG_TESTING_OPTIONS */
 #endif /* CONFIG_PASN */
 
 	wpabuf_clear_free(conf->sae_pw_id_key);
 
 	os_free(conf);
 }
+
+
+#ifdef CONFIG_AFC
+void hostapd_config_free_afc_cert_ids(struct hostapd_config *conf)
+{
+	unsigned int i;
+
+	for (i = 0; i < conf->afc.n_cert_ids; i++) {
+		os_free(conf->afc.cert_ids[i].ruleset);
+		os_free(conf->afc.cert_ids[i].id);
+	}
+	os_free(conf->afc.cert_ids);
+	conf->afc.cert_ids = NULL;
+	conf->afc.n_cert_ids = 0;
+}
+#endif /* CONFIG_AFC */
 
 
 /**
@@ -1040,6 +1069,18 @@ void hostapd_config_free(struct hostapd_config *conf)
 #endif /* CONFIG_ACS */
 	wpabuf_free(conf->lci);
 	wpabuf_free(conf->civic);
+#ifdef CONFIG_AFC
+	os_free(conf->afc.socket);
+	os_free(conf->afc.request.version);
+	os_free(conf->afc.request.sn);
+	hostapd_config_free_afc_cert_ids(conf);
+	os_free(conf->afc.cert_ids);
+	os_free(conf->afc.location.height_type);
+	os_free(conf->afc.location.linear_polygon_data);
+	os_free(conf->afc.location.radial_polygon_data);
+	os_free(conf->afc.freqs.range);
+	os_free(conf->afc.op_class);
+#endif /* CONFIG_AFC */
 
 	os_free(conf);
 }
@@ -1311,6 +1352,22 @@ static int hostapd_config_check_bss(struct hostapd_bss_config *bss,
 		}
 	}
 
+	if (full_config) {
+		size_t i;
+
+		for (i = 0; i < conf->num_bss; i++) {
+			if (conf->bss[i] != bss &&
+			    os_strcmp(conf->bss[i]->iface, bss->iface) == 0) {
+				wpa_printf(MSG_ERROR,
+					   "Duplicate interface '%s' for BSSID "
+					   MACSTR " and " MACSTR, bss->iface,
+					   MAC2STR(conf->bss[i]->bssid),
+					   MAC2STR(bss->bssid));
+				return -1;
+			}
+		}
+	}
+
 #ifdef CONFIG_IEEE80211R_AP
 	if (full_config && wpa_key_mgmt_ft(bss->wpa_key_mgmt) &&
 	    (bss->nas_identifier == NULL ||
@@ -1490,10 +1547,18 @@ static int hostapd_config_check_bss(struct hostapd_bss_config *bss,
 			   "Enabling beacon protection as IEEE 802.11be is enabled for this BSS");
 	}
 
-	if ((!conf->ieee80211be || bss->disable_11be) && bss->mld_ap) {
+	if (full_config && (!conf->ieee80211be || bss->disable_11be) &&
+	    bss->mld_ap) {
 		wpa_printf(MSG_INFO,
 			   "Cannot enable mld_ap when IEEE 802.11be is disabled");
 		return -1;
+	}
+
+	if (full_config && (!conf->ieee80211be || bss->disable_11be) &&
+	    bss->bss_require_eht) {
+		bss->bss_require_eht = false;
+		wpa_printf(MSG_INFO,
+			   "Disabling bss_require_eht as IEEE 802.11be is disabled for this BSS");
 	}
 #endif /* CONFIG_IEEE80211BE */
 
